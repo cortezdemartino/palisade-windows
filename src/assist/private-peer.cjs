@@ -7,11 +7,14 @@ const exact = (value, fields) => value && typeof value === 'object' && !Array.is
 const ATTEMPT = /^[A-Za-z0-9_-]{43}$/;
 const matches = (value, pattern) => typeof value === 'string' && pattern.test(value);
 function operation(value) {
-  const fields = { inspect: ['grant'], 'grant-state': ['grantId'], prepare: ['grantId'], seal: ['attempt', 'ownFingerprint'],
-    observed: ['attempt', 'fingerprint'], check: ['attempt'], close: ['attempt'], packet: ['attempt', 'text', 'ingressNs'] }[value?.action];
-  if (!fields || !exact(value, ['action', 'session', ...fields]) || !matches(value.session, TOKEN) ||
+  const actions = { inspect: ['grant'], 'grant-state': ['grantId'], prepare: ['grantId'],
+    'resource-replace': ['attempt', 'grantId'], seal: ['attempt', 'ownFingerprint'],
+    observed: ['attempt', 'fingerprint'], check: ['attempt'], close: ['attempt'], packet: ['attempt', 'text', 'ingressNs'] };
+  if (typeof value?.action !== 'string' || !Object.hasOwn(actions, value.action)) return false;
+  if (!exact(value, ['action', 'session', ...actions[value.action]]) || !matches(value.session, TOKEN) ||
       (['prepare', 'grant-state'].includes(value.action) ? !matches(value.grantId, TOKEN) :
         value.action === 'inspect' ? typeof value.grant !== 'string' || Buffer.byteLength(value.grant) > 4096 : !matches(value.attempt, ATTEMPT))) return false;
+  if (value.action === 'resource-replace' && !matches(value.grantId, TOKEN)) return false;
   if (value.action === 'seal' && !matches(value.ownFingerprint, FP)) return false;
   if (value.action === 'observed' && !matches(value.fingerprint, FP)) return false;
   if (value.action === 'packet' && (typeof value.text !== 'string' || !value.text || Buffer.byteLength(value.text) > 16384 ||
@@ -35,6 +38,6 @@ function answer(value, action) {
   if (action === 'seal') return exact(result, ['transportSignature']) && matches(result.transportSignature, /^[A-Za-z0-9_-]{86}$/);
   if (['observed', 'check'].includes(action)) return exact(result, ['ready', 'inputReady', 'inputAllowed']) && typeof result.ready === 'boolean' &&
     typeof result.inputReady === 'boolean' && typeof result.inputAllowed === 'boolean' && (!result.inputReady || (result.ready && result.inputAllowed));
-  return ['packet', 'close'].includes(action) && exact(result, []);
+  return ['packet', 'close', 'resource-replace'].includes(action) && exact(result, []);
 }
 module.exports = { operation, answer };

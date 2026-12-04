@@ -214,6 +214,11 @@ impl Safety {
             let result = match operation {
                 Peer::Inspect { grant, .. } => runtime.inspect_grant(&grant),
                 Peer::GrantState { grant_id, .. } => runtime.grant_state(&grant_id),
+                Peer::ResourceReplace {
+                    attempt, grant_id, ..
+                } => runtime
+                    .replace_resource_peer(&attempt, &grant_id)
+                    .map(|()| serde_json::json!({})),
                 Peer::Prepare { grant_id, session } => {
                     let mut value = runtime.prepare_peer(&grant_id).map_err(map_runtime_error)?;
                     let attempt = value["attempt"].as_str().ok_or(Error::Internal)?.to_owned();

@@ -45,7 +45,7 @@ names its limited evidence class; no row is Approved for release.
 | --- | --- | --- | --- |
 | Frozen compatibility | Verified: source/fixture comparison | Six sources, nine fixture families and all 30 cases match inspected companion; manifest SHA-256 `f9ac9d835333e341907ae63f2d2a497ef4944607ea60fc344e81ad64115606b0` | Windows/companion |
 | Resource-only authority bootstrap | Integrated | Same registry, gate, original deadline and endpoint-wide lease lane; grants no OS consent or input readiness | Windows |
-| Independent resource/input transport liveness | Integrated: transport only | Native purpose/cancel witness and trusted bridge lifetime preserve shared association through input Stop; 18 synthetic/fake-sink DTLS fixtures pass. Resource actions and companion fixes remain unfinished | Windows/companion |
+| Independent resource/input transport liveness | Integrated: transport only | Exact-attempt cancellation and native-authorized replacement for missing carried lanes. Live input requires explicit input Stop before replacement. [Companion late-lane work remains open](assist-final-8/03-companion-handoff.md). | Windows/companion |
 | Companion stale peer loss / Stop Control | Implemented: source inspected | af21c9f includes exact conditional mutation, intentional retirement and scoped input Stop; joint real Windows acceptance remains Not Verified | Companion/operator |
 | Approved qualification environment | Blocked | Existing Windows #5 requires disposable device/accounts, approved installation and isolated service/issuer pin; none supplied | Owner/operator |
 | Production issuer trust | Blocked | Dedicated issuer and independently verified release pin, project-palisade#47; test issuer is sufficient for isolated tests | Owner/operator |

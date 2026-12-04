@@ -1165,6 +1165,16 @@ impl SessionGate {
         now: u64,
         instant: Instant,
     ) -> Result<StreamGrant, &'static str> {
+        self.resource_peer_grant_matching(permit, admitted, now, instant, |_| true)
+    }
+    pub(crate) fn resource_peer_grant_matching(
+        &mut self,
+        permit: &PeerPermit,
+        admitted: bool,
+        now: u64,
+        instant: Instant,
+        matches: impl Fn(&StreamGrant) -> bool,
+    ) -> Result<StreamGrant, &'static str> {
         self.tick(now, instant)?;
         if !permit.resource
             || permit.instance != self.instance
@@ -1174,7 +1184,10 @@ impl SessionGate {
         }
         if !admitted {
             let grant = self.resource_transport_grant(&permit.grant, now, instant)?;
-            if grant.generation != permit.generation || grant.capability != permit.capability {
+            if grant.generation != permit.generation
+                || grant.capability != permit.capability
+                || !matches(&grant)
+            {
                 return Err("stale-peer");
             }
             return Ok(grant);
@@ -1183,7 +1196,9 @@ impl SessionGate {
         // one resource direction. Revoking clipboard must not revoke files.
         let ids: Vec<_> = self.grants.keys().cloned().collect();
         for id in ids {
-            if let Ok(grant) = self.resource_transport_grant(&id, now, instant) {
+            if let Ok(grant) = self.resource_transport_grant(&id, now, instant)
+                && matches(&grant)
+            {
                 return Ok(grant);
             }
             if self.ended {
@@ -2059,6 +2074,35 @@ mod request_tests {
             }
         }
     }
+    #[test]
+    fn resource_peer_liveness_is_limited_to_carried_lanes() {
+        let (mut gate, clipboard, file, now, t) = resource_gate();
+        let permit = gate
+            .prepare_resource_peer(
+                &clipboard.grant.grant_id,
+                now,
+                t,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+        let carries_clipboard = |grant: &StreamGrant| grant.capability.starts_with("clipboard_");
+        gate.admit_resource_peer(&permit, &clipboard.grant.helper_transport, now, t)
+            .unwrap();
+        assert!(
+            gate.resource_peer_grant_matching(&permit, true, now, t, carries_clipboard)
+                .is_ok()
+        );
+        gate.revoke(&clipboard.grant.grant_id);
+        assert!(
+            gate.resource_transport_grant(&file.grant.grant_id, now, t)
+                .is_ok()
+        );
+        assert!(
+            gate.resource_peer_grant_matching(&permit, true, now, t, carries_clipboard)
+                .is_err()
+        );
+    }
+
     #[test]
     fn clipboard_receive_sequences_preserve_safe_integer_range_and_direction_without_granting_consent()
      {

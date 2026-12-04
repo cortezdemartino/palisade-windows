@@ -34,7 +34,12 @@ pub struct Acknowledgement {
     pub state: &'static str,
 }
 enum Work {
-    Packet(String, Instant, mpsc::SyncSender<Result<(), &'static str>>),
+    Packet {
+        text: String,
+        arrived: Instant,
+        cancelled: Arc<AtomicBool>,
+        reply: mpsc::SyncSender<Result<(), &'static str>>,
+    },
 }
 pub use crate::input::InputProfile;
 /// Constructed by the launch-owned endpoint from its independently monitored
@@ -136,11 +141,19 @@ struct OwnedPeer {
     attempt: String,
     permit: Option<crate::stream::PeerPermit>,
     resources: Option<crate::stream::PeerPermit>,
+    channels: Vec<&'static str>,
     cancelled: Arc<AtomicBool>,
     sealed: bool,
     observed: bool,
     ice_requested: bool,
     deadline: Instant,
+}
+fn resource_lane(capability: &str) -> Option<&'static str> {
+    match capability {
+        "clipboard_to_host" | "clipboard_to_guest" => Some("clipboard"),
+        "file_to_host" | "file_to_guest" => Some("file"),
+        _ => None,
+    }
 }
 impl OwnedPeer {
     fn can_retire(&self, next_input: bool) -> bool {
@@ -521,11 +534,21 @@ fn spawn_input_worker(
                 // Input ends here; independent resources retain their authority.
                 return Ok(());
             }
-            let packet = match receive.recv_timeout(Duration::from_millis(20)) {
-                Ok(Work::Packet(p, arrived, reply)) => (p, arrived, reply),
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(_) => break,
-            };
+            let (text, arrived, cancelled, reply) =
+                match receive.recv_timeout(Duration::from_millis(20)) {
+                    Ok(Work::Packet {
+                        text,
+                        arrived,
+                        cancelled,
+                        reply,
+                    }) => (text, arrived, cancelled, reply),
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    Err(_) => break,
+                };
+            if cancelled.load(Ordering::SeqCst) {
+                let _ = reply.send(Err("stale-peer"));
+                continue;
+            }
             let result = (|| {
                 let source = worker_source
                     .as_ref()
@@ -543,11 +566,11 @@ fn spawn_input_worker(
                     return Err("input-not-ready");
                 }
                 let (permit, message, queued_until) = gate.permit_packet(
-                    &packet.0,
+                    &text,
                     profile,
                     source.generation,
                     lease::now()?,
-                    (packet.1, Instant::now()),
+                    (arrived, Instant::now()),
                 )?;
                 executor.as_mut().ok_or("endpoint-failed")?.dispatch(
                     permit,
@@ -557,6 +580,7 @@ fn spawn_input_worker(
                     || {
                         if worker_stop.is_stopped()
                             || worker_input_stop.load(Ordering::SeqCst)
+                            || cancelled.load(Ordering::SeqCst)
                             || Instant::now() >= queued_until
                         {
                             return Err("revoked");
@@ -568,7 +592,7 @@ fn spawn_input_worker(
             if result.is_err() && result != Err("input-not-ready") && result != Err("stale-input") {
                 worker_input_stop.store(true, Ordering::SeqCst);
             }
-            let _ = packet.2.send(crate::input::packet_result(result));
+            let _ = reply.send(crate::input::packet_result(result));
         }
         worker_stop.revoke();
         worker_ready.store(false, Ordering::SeqCst);
@@ -1354,7 +1378,12 @@ impl PeerRuntime {
         let peer = self.peer.lock().map_err(|_| "endpoint-failed")?;
         let peer = peer
             .as_ref()
-            .filter(|peer| peer.attempt == attempt && peer.observed && peer.resources.is_some())
+            .filter(|peer| {
+                peer.attempt == attempt
+                    && peer.observed
+                    && peer.resources.is_some()
+                    && resource_lane(capability).is_some_and(|lane| peer.channels.contains(&lane))
+            })
             .ok_or("peer-unverified")?;
         let grant = with_live_gate(&self.gate, &self.stop, |gate| {
             let (_, resources) = self.check_connection(gate, peer)?;
@@ -1468,6 +1497,45 @@ impl PeerRuntime {
         }
         Ok(())
     }
+    /// A fresh offer for a missing resource lane may retire only this exact
+    /// resource attempt. Any input authority must already be terminal.
+    pub(crate) fn replace_resource_peer(
+        &self,
+        attempt: &str,
+        grant_id: &str,
+    ) -> Result<(), &'static str> {
+        self.peer_live()?;
+        let peer = self.peer.lock().map_err(|_| "endpoint-failed")?;
+        let peer = peer
+            .as_ref()
+            .filter(|peer| {
+                peer.attempt == attempt
+                    && peer.observed
+                    && peer.resources.is_some()
+                    && !peer.cancelled.load(Ordering::SeqCst)
+            })
+            .ok_or("stale-peer")?;
+        with_live_gate(&self.gate, &self.stop, |gate| {
+            if peer.permit.is_some() && !self.input_stop.load(Ordering::SeqCst) {
+                return Err("peer-already-bound");
+            }
+            let grant = gate.resource_transport_grant(grant_id, lease::now()?, Instant::now())?;
+            let lane = resource_lane(&grant.capability).ok_or("not-granted")?;
+            let facts = current_view(&self.facts, &self.expected_track)?;
+            if !facts
+                .current_grants
+                .iter()
+                .any(|record| record.canonical() == grant.canonical())
+            {
+                return Err("not-granted");
+            }
+            if peer.channels.contains(&lane) {
+                return Err("peer-already-bound");
+            }
+            peer.cancelled.store(true, Ordering::SeqCst);
+            Ok(())
+        })
+    }
     pub(crate) fn prepare_peer(&self, grant: &str) -> Result<serde_json::Value, &'static str> {
         self.peer_live()?;
         let mut peer = self.peer.lock().map_err(|_| "endpoint-failed")?;
@@ -1553,15 +1621,10 @@ impl PeerRuntime {
                                 Instant::now(),
                             )
                             .is_ok()
+                            && let Some(lane) = resource_lane(&record.capability)
+                            && !channels.contains(&lane)
                         {
-                            let lane = if record.capability.starts_with("clipboard_") {
-                                "clipboard"
-                            } else {
-                                "file"
-                            };
-                            if !channels.contains(&lane) {
-                                channels.push(lane);
-                            }
+                            channels.push(lane);
                         }
                     }
                 }
@@ -1581,6 +1644,7 @@ impl PeerRuntime {
             attempt: attempt.clone(),
             permit,
             resources,
+            channels: channels.clone(),
             cancelled,
             sealed: false,
             observed: false,
@@ -1610,20 +1674,24 @@ impl PeerRuntime {
             self.input_revoker.revoke();
         }
         let resources = peer.resources.as_ref().is_some_and(|permit| {
-            let Ok(grant) = gate.resource_peer_grant(
+            let Ok(facts) = current_view(&self.facts, &self.expected_track) else {
+                return false;
+            };
+            gate.resource_peer_grant_matching(
                 permit,
                 peer.observed,
                 lease::now().unwrap_or(0),
                 Instant::now(),
-            ) else {
-                return false;
-            };
-            current_view(&self.facts, &self.expected_track).is_ok_and(|facts| {
-                facts
-                    .current_grants
-                    .iter()
-                    .any(|g| g.canonical() == grant.canonical())
-            })
+                |grant| {
+                    resource_lane(&grant.capability)
+                        .is_some_and(|lane| peer.channels.contains(&lane))
+                        && facts
+                            .current_grants
+                            .iter()
+                            .any(|g| g.canonical() == grant.canonical())
+                },
+            )
+            .is_ok()
         });
         if gate.ended() || (!input && !resources) {
             return Err("revoked");
@@ -1692,7 +1760,7 @@ impl PeerRuntime {
         packet: Option<(&str, &str)>,
     ) -> Result<serde_json::Value, &'static str> {
         self.peer_live()?;
-        {
+        let cancelled = {
             let mut peer = self.peer.lock().map_err(|_| "endpoint-failed")?;
             let peer = peer.as_mut().ok_or("peer-unverified")?;
             if peer.attempt != attempt || (!peer.observed && Instant::now() >= peer.deadline) {
@@ -1740,15 +1808,19 @@ impl PeerRuntime {
             if packet.is_some() && !peer.observed {
                 return Err("peer-unverified");
             }
-        }
+            peer.cancelled.clone()
+        };
         self.peer_live()?;
         if let Some((text, stamp)) = packet {
-            self.packet_at(text.into(), super::packet_clock::ingress(stamp)?)?;
+            self.packet_at(text.into(), super::packet_clock::ingress(stamp)?, cancelled)?;
         }
         self.peer_live()?;
         // Revalidate the exact setup witness after preparation/dispatch waits.
         let peer = self.peer.lock().map_err(|_| "endpoint-failed")?;
-        let peer = peer.as_ref().ok_or("peer-unverified")?;
+        let peer = peer
+            .as_ref()
+            .filter(|peer| peer.attempt == attempt)
+            .ok_or("stale-peer")?;
         let (input, resources) = with_live_gate(&self.gate, &self.stop, |gate| {
             self.check_connection(gate, peer)
         })?;
@@ -1759,7 +1831,12 @@ impl PeerRuntime {
             serde_json::json!({})
         })
     }
-    fn packet_at(&self, packet: String, ingress: Instant) -> Result<(), &'static str> {
+    fn packet_at(
+        &self,
+        packet: String,
+        ingress: Instant,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(), &'static str> {
         self.peer_live()?;
         if packet.len() > 16_384 {
             return Err("too-large");
@@ -1772,7 +1849,12 @@ impl PeerRuntime {
         }
         let (send, receive) = mpsc::sync_channel(1);
         self.work
-            .try_send(Work::Packet(packet, ingress, send))
+            .try_send(Work::Packet {
+                text: packet,
+                arrived: ingress,
+                cancelled,
+                reply: send,
+            })
             .map_err(|_| "rate-limited")?;
         receive
             .recv_timeout(Duration::from_millis(250))
@@ -1881,6 +1963,7 @@ mod tests {
                 attempt: "A".repeat(43),
                 permit: input,
                 resources: Some(resource),
+                channels: vec!["clipboard"],
                 cancelled: cancelled.clone(),
                 sealed: true,
                 observed: true,

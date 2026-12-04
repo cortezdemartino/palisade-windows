@@ -19,6 +19,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
   const sourceFences = new Map();
   const inputFences = new Map();
   const peers = new Map();
+  const replacements = new Set();
   function fenceOwnedPeer(session, entry) {
     entry.closed = true;
     if (entry.fence) return entry.fence;
@@ -106,14 +107,33 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
     closePeers();
     try { publication?.dispose(); } catch { failed = true; }
   }
-  async function offerPeer(channel, request, scope) {
+  async function offerPeer(channel, request, scope, own) {
     const previous = peers.get(request.session);
-    if ((previous && !previous.closed) || (!previous && peers.size >= 16))
+    if (replacements.has(request.session) || (!previous && peers.size >= 16))
       throw new NativeBridgeError('stale-operation');
+    if (previous && !previous.closed) {
+      if (!previous.attempt || !previous.resources || !previous.inputClosed || previous.grantId === request.grantId)
+        throw new NativeBridgeError('stale-operation');
+      replacements.add(request.session);
+      try {
+        // Closing is committed by native validation of this exact old attempt and
+        // the current signed grant for a missing lane. It cannot preserve live input.
+        await channel.peer({ action: 'resource-replace', session: request.session,
+          attempt: previous.attempt, grantId: request.grantId }, scope.generation);
+        previous.replacing = true;
+        previous.closed = true;
+        previous.retire?.();
+        void previous.peer?.close('replaced').catch(() => {});
+        await fenceOwnedPeer(request.session, previous);
+        if (ended || failed || scope.signal.aborted || peers.get(request.session) !== previous)
+          throw new NativeBridgeError('stale-operation');
+      } finally { replacements.delete(request.session); }
+    }
     const entry = { peer: null, closed: false, attempt: null, sealed: null, sourceOperation: null, generation: null,
-      retire: scope.retire, replacing: false, resources: false, inputClosed: false, controlReported: false };
+      grantId: request.grantId, retire: scope.retire, replacing: false, resources: false, inputClosed: false, controlReported: false };
     // Reserve before the first await; concurrent offers cannot create two peers.
     peers.set(request.session, entry);
+    own(entry);
     const current = () => {
       if (ended || failed || entry.closed || scope.signal.aborted || peers.get(request.session) !== entry ||
           (entry.sourceOperation !== null && sourceFences.has(entry.sourceOperation)))
@@ -234,11 +254,15 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         },
         onClosed: () => {
           entry.closed = true; rejectSeal(new NativeBridgeError('stopped'));
-          if (!entry.replacing && prepared.profile !== 'resources' && !entry.inputClosed) {
+          const wasCurrent = peers.get(request.session) === entry && !entry.replacing && !ended;
+          if (wasCurrent && prepared.profile !== 'resources' && !entry.inputClosed) {
             report('Control revoked; cleanup pending');
             try { scope.emit({ event: 'lifecycle', session: request.session, state: 'suspended', reason: 'error' }); } catch {}
           }
-          if (entry.resources) { scope.retire?.(); report('Resource connection closed'); }
+          if (entry.resources) {
+            scope.retire?.();
+            if (wasCurrent) report('Resource connection closed');
+          }
           return fenceOwnedPeer(request.session, entry);
         },
       });
@@ -278,8 +302,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
     let explicitFence;
     const cancel = () => {
       if (extensionRequest && request.op !== 'ext.hello') {
-        // No resource broker is admitted yet. Resource cancellation must never
-        // fall through to input/session revocation when its dispatch is added.
+        // A resource request owns its cancellation signal, not the input peer.
         return;
       }
       if (captureRequest) { void fenceSource(request.operation).catch(() => {}); }
@@ -341,16 +364,14 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
       if (request.op === 'enroll.key') report('Awaiting local trust confirmation');
       if (request.op === 'enroll.prove') report('Awaiting native consent');
       if (request.op === 'peer.close') { explicitFence ??= fenceInput(request.session); await explicitFence; return {}; }
-      if (request.op === 'peer.offer') {
-        const offering = offerPeer(channel, request, scope);
-        ownedPeer = peers.get(request.session);
-        return await offering;
-      }
+      if (request.op === 'peer.offer')
+        return await offerPeer(channel, request, scope, entry => { ownedPeer = entry; });
       if (request.op === 'peer.candidate') {
-        const entry = peers.get(request.session);
+        const entry = ownedPeer;
         if (!entry?.peer || entry.closed || (inputFences.has(request.session) && !entry.resources)) throw new NativeBridgeError('stale-operation');
         await channel.peer({ action: 'check', session: request.session, attempt: entry.attempt }, scope.generation);
-        if (ended || entry.closed || scope.signal.aborted) throw new NativeBridgeError('stopped');
+        if (ended || entry.closed || scope.signal.aborted || peers.get(request.session) !== entry)
+          throw new NativeBridgeError('stopped');
         await entry.peer.candidate(request.candidate, request.mid);
         return {};
       }

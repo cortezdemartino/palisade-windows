@@ -81,6 +81,97 @@ async function textRuntime() {
   await h.runtime.dispatch(peerOffer,h.scope());await h.peerOptions().onObserved(h.peerOptions().helperTransport);return h;
 }
 const textRequest={p:'palisade.assist.native.ext',v:3,op:'resource.send-text',session:peerOffer.session,grantId:peerOffer.grantId};
+
+test('late resource lane replaces only its exact native-validated peer', async () => {
+  for (const first of ['clipboard', 'file']) {
+    const second = first === 'clipboard' ? 'file' : 'clipboard';
+    const h = setup();
+    await h.runtime.ready;
+    let prepared = 0, allowed = false;
+    h.nativePeer(async op => {
+      if (op.action === 'prepare') {
+        const successor = ++prepared > 1;
+        return { attempt: (successor ? 'B' : 'A').repeat(43), helperTransport: 'sha-256 ' + Array(32).fill('AB').join(':'),
+          profile: 'resources', resources: true, resourceChannels: successor ? [first, second] : [first],
+          generation: 'G'.repeat(43), sourceOperation: 'capture_fixture_01' };
+      }
+      if (op.action === 'resource-replace') {
+        assert.equal(op.attempt, 'A'.repeat(43));
+        assert.equal(op.grantId, 'other_grant_01');
+        if (!allowed) throw new NativeBridgeError('grant-invalid');
+      }
+      if (op.action === 'seal') return { transportSignature: 'B'.repeat(86) };
+      if (['check', 'observed'].includes(op.action)) return { ready: true, inputReady: false, inputAllowed: false };
+      return {};
+    });
+    await h.runtime.dispatch(peerOffer, h.scope());
+    const old = h.peerOptions();
+    await old.onObserved(old.helperTransport);
+    const replacement = { ...peerOffer, grantId: 'other_grant_01' };
+    await assert.rejects(h.runtime.dispatch(replacement, h.scope()), { code: 'grant-invalid' });
+    assert.equal(h.peerClosed(), 0);
+    allowed = true;
+    await h.runtime.dispatch(replacement, h.scope());
+    assert.deepEqual(Array.from(h.peerOptions().resourceChannels), [first, second]);
+    assert.equal(h.peerClosed(), 1);
+    const notificationCount = h.statuses.length;
+    await old.onClosed();
+    assert.equal(h.statuses.length, notificationCount);
+    assert.equal(h.peerRequests.filter(item => item.operation.action === 'close' && item.operation.attempt === 'A'.repeat(43)).length, 1);
+    assert(!h.peerRequests.some(item => item.operation.action === 'close' && item.operation.attempt === 'B'.repeat(43)));
+    await h.runtime.stopAll();
+  }
+});
+
+test('ICE candidate awaiting the old native attempt cannot reach or cancel the replacement', async () => {
+  const h = setup(), checked = deferred(), release = deferred();
+  await h.runtime.ready;
+  let prepared = 0;
+  h.nativePeer(async op => {
+    if (op.action === 'prepare') return {
+      attempt: (++prepared === 1 ? 'A' : 'B').repeat(43), helperTransport: 'sha-256 ' + Array(32).fill('AB').join(':'),
+      profile: 'resources', resources: true, resourceChannels: ['clipboard'],
+      generation: 'G'.repeat(43), sourceOperation: 'capture_fixture_01',
+    };
+    if (op.action === 'seal') return { transportSignature: 'B'.repeat(86) };
+    if (op.action === 'check' && op.attempt === 'A'.repeat(43)) {
+      checked.resolve();
+      await release.promise;
+    }
+    return {};
+  });
+  await h.runtime.dispatch(peerOffer, h.scope());
+  const scope = h.scope();
+  const candidate = h.runtime.dispatch({ op: 'peer.candidate', session: peerOffer.session,
+    candidate: 'candidate:fixture', mid: '0' }, scope);
+  void candidate.catch(() => {});
+  await checked.promise;
+  await h.peerOptions().onClosed();
+  await h.runtime.dispatch(peerOffer, h.scope());
+  release.resolve();
+  await assert.rejects(candidate, { code: 'stopped' });
+  scope.abort.abort();
+  assert(!h.order.includes('owned-candidate'));
+  assert(!h.peerRequests.some(item => item.operation.action === 'close' && item.operation.attempt === 'B'.repeat(43)));
+  await h.runtime.stopAll();
+});
+
+test('unscoped late resource offer cannot retire a shared peer while input is live', async () => {
+  const h = setup();
+  await h.runtime.ready;
+  h.nativePeer(async op => op.action === 'prepare' ? {
+    attempt: 'A'.repeat(43), helperTransport: 'sha-256 ' + Array(32).fill('AB').join(':'),
+    profile: 'input2', resources: true, resourceChannels: ['clipboard'], generation: 'G'.repeat(43), sourceOperation: 'capture_fixture_01',
+  } : op.action === 'seal' ? { transportSignature: 'B'.repeat(86) } :
+    ['check', 'observed'].includes(op.action) ? { ready: true, inputReady: true, inputAllowed: true } : {});
+  await h.runtime.dispatch(peerOffer, h.scope());
+  const peer = h.peerOptions();
+  await peer.onObserved(peer.helperTransport);
+  await assert.rejects(h.runtime.dispatch({ ...peerOffer, grantId: 'different_grant' }, h.scope()), { code: 'stale-operation' });
+  assert.equal(h.peerClosed(), 0);
+  assert(!h.peerRequests.some(item => item.operation.action === 'resource-replace'));
+  await h.runtime.stopAll();
+});
 test('native text flows forward only through exact peer and public results/status never contain clipboard content',async()=>{
   const h=await textRuntime();const payload='synthetic native-only clipboard packet';
   h.text(async(_session,_attempt,operation)=>operation.action==='send'?{transfer:'transfer_fixture_01',bytes:10,packet:payload}:{});

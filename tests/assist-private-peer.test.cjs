@@ -19,6 +19,10 @@ test('trusted peer operations have closed per-action shapes and bounded packet i
   assert.equal(operation({ ...values[4], text: 'x'.repeat(16385) }), false);
   assert.equal(operation({ ...values[1], ownFingerprint: 'sha-256 aa' }), false);
   assert.equal(operation({ action: 'execute', session, command: 'arbitrary' }), false);
+  const replacement = { action: 'resource-replace', session, attempt, grantId: 'grant_fixture_0001' };
+  assert.equal(operation(replacement), true);
+  assert.equal(operation({ ...replacement, grantId: '../wrong' }), false);
+  assert.equal(operation({ ...replacement, attempt: 'short' }), false);
 });
 test('peer result vocabulary is correlated to the exact private operation', () => {
   const prepare = { outcome: 'ok', result: { attempt, helperTransport: fingerprint, profile: 'legacy', resources: false, resourceChannels: [], generation: 'G'.repeat(43), sourceOperation: 'capture_fixture_01' } };
@@ -28,6 +32,8 @@ test('peer result vocabulary is correlated to the exact private operation', () =
   assert.equal(answer({ outcome: 'ok', result: { ...prepare.result, generation: 'short' } }, 'prepare'), false);
   assert.equal(answer(prepare, 'prepare'), true); assert.equal(answer(prepare, 'seal'), false);
   assert.equal(answer(seal, 'seal'), true); assert.equal(answer(seal, 'observed'), false);
+  assert.equal(answer({ outcome: 'ok', result: {} }, 'resource-replace'), true);
+  assert.equal(answer(seal, 'resource-replace'), false);
   assert.equal(answer({ outcome: 'ok', result: { ready: true, inputReady: true, inputAllowed: true } }, 'observed'), true);
   assert.equal(answer({ outcome: 'ok', result: {} }, 'unknown'), false);
   assert.equal(answer({ outcome: 'error', code: 'grant-invalid' }, 'prepare'), true);

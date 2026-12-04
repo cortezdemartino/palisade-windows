@@ -18,6 +18,12 @@ pub enum Operation {
         grant_id: String,
     },
     #[serde(rename_all = "camelCase")]
+    ResourceReplace {
+        session: String,
+        attempt: String,
+        grant_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
     Seal {
         session: String,
         attempt: String,
@@ -50,6 +56,7 @@ impl Operation {
             Self::Inspect { session, .. }
             | Self::GrantState { session, .. }
             | Self::Prepare { session, .. }
+            | Self::ResourceReplace { session, .. }
             | Self::Seal { session, .. }
             | Self::Observed { session, .. }
             | Self::Check { session, .. }

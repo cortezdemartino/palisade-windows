@@ -1,0 +1,9 @@
+# Cooperative protocol successor model
+
+Propose extension v4 feature `immediateLocalYield`. The native endpoint, enrollment, authenticated transport, negotiated version and explicit helper opt-in must agree. Frozen v3 continues its 2,000 ms behavior. The proposed parser and replay/state model are dormant and have no live bridge, enrollment, advertisement or dispatcher.
+
+Reference data frames use `palisade.assist.control.immediate` v1 with exact canonical compact JSON, capped at 20,000 UTF-8 bytes. All carry `session`, `peer` (authenticated incarnation), `grant`, `gen`, `epoch` and `seq`. Native `status` adds `state`. Helper `barrier` adds nothing. Helper `input` adds a bounded Profile 2 packet with matching session, grant, generation and sequence. Preserve the existing native Profile 2 exact parser, grant rules and native ingress time. Scope an epoch to one input incarnation and preserve monotonic sequences. The executable model covers one carried grant. Multi-grant operation needs explicit fixture coverage with SessionGate's per-grant sequencing and one native peer epoch.
+
+Native may emit yielded, cleanup-pending, ready, barrier-accepted, stopped or unavailable. Only a fresh helper barrier matching a native ready epoch can lead to native barrier acceptance. New host activity invalidates readiness. Native Stop is absorbing for this incarnation. The helper clears pressed/drag state and sends only fresh actions after native acceptance. Stale epochs, sequences, versions, origins and bindings fail closed. Unsupported peers use existing declared behavior.
+
+Activation needs an approved physical delivery mechanism and independent review. The [reference implementation](../../src/assist/immediate-protocol-model.cjs) and [simulation vectors](../../tests/assist-immediate-protocol.test.cjs) perform no real delivery.
