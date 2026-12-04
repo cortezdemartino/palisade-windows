@@ -6,6 +6,10 @@ use std::{mem::size_of, ptr};
 use windows_sys::{
     Win32::{
         Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, SetLastError, WAIT_FAILED},
+        Graphics::Gdi::{
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, DIB_RGB_COLORS,
+            DeleteDC, GetDIBits, GetObjectW,
+        },
         System::{
             DataExchange::{
                 AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
@@ -426,15 +430,115 @@ pub fn read_png(
     authorize: impl Fn() -> Result<(), &'static str>,
 ) -> Result<crate::resource::image::CanonicalPng, &'static str> {
     authorize_operation(&authorize)?;
-    let bytes = read_format(
+    let bytes = match read_format(
         png_format()?,
         crate::resource::image::MAX_ENCODED,
         &authorize,
-    )?;
+    ) {
+        Ok(bytes) => bytes,
+        Err("clipboard-format-unavailable") => {
+            let (width, height, mut pixels) = read_bitmap(&authorize)?;
+            authorize_operation(&authorize)?;
+            let image = crate::resource::image::encode_opaque_bitmap(width, height, &mut pixels)?;
+            authorize_operation(&authorize)?;
+            return Ok(image);
+        }
+        Err(error) => return Err(error),
+    };
     authorize_operation(&authorize)?;
     let image = crate::resource::image::canonicalize_clipboard_storage(&bytes)?;
     authorize_operation(&authorize)?;
     Ok(image)
+}
+
+type BitmapPixels = (u32, u32, Zeroizing<Vec<u8>>);
+
+fn read_bitmap(
+    authorize: &impl Fn() -> Result<(), &'static str>,
+) -> Result<BitmapPixels, &'static str> {
+    const CF_BITMAP: u32 = 2;
+    authorize_operation(authorize)?;
+    let _input_exclusion = InputOwner::acquire()?;
+    let owner = ClipboardWindow::create()?;
+    let clipboard = match OpenedClipboard::open(&owner, authorize) {
+        Ok(clipboard) => clipboard,
+        Err(error) => return finalize_action(Err(error), [owner.close()]),
+    };
+    let copied = (|| {
+        authorize_operation(authorize)?;
+        // Windows can synthesize this borrowed HBITMAP from CF_DIB or CF_DIBV5.
+        let bitmap = unsafe { GetClipboardData(CF_BITMAP) };
+        if bitmap.is_null() {
+            return Err("clipboard-format-unavailable");
+        }
+        authorize_operation(authorize)?;
+        let mut meta = BITMAP::default();
+        if unsafe {
+            GetObjectW(
+                bitmap,
+                size_of::<BITMAP>() as i32,
+                (&mut meta as *mut BITMAP).cast(),
+            )
+        } != size_of::<BITMAP>() as i32
+        {
+            return Err("invalid-image-dimensions");
+        }
+        let width = u32::try_from(meta.bmWidth).map_err(|_| "invalid-image-dimensions")?;
+        let height = u32::try_from(meta.bmHeight).map_err(|_| "invalid-image-dimensions")?;
+        if !crate::resource::image::dimensions(width, height) {
+            return Err("invalid-image-dimensions");
+        }
+        let size = (width * height * 4) as usize;
+        let mut pixels = Zeroizing::new(Vec::new());
+        pixels
+            .try_reserve_exact(size)
+            .map_err(|_| "clipboard-memory-unavailable")?;
+        pixels.resize(size, 0);
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: meta.bmWidth,
+                biHeight: -meta.bmHeight,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB,
+                biSizeImage: size as u32,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        authorize_operation(authorize)?;
+        let dc = unsafe { CreateCompatibleDC(ptr::null_mut()) };
+        if dc.is_null() {
+            return Err("clipboard-bitmap-unavailable");
+        }
+        let lines = unsafe {
+            GetDIBits(
+                dc,
+                bitmap,
+                0,
+                height,
+                pixels.as_mut_ptr().cast(),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        };
+        let freed = if unsafe { DeleteDC(dc) } == 0 {
+            Err("clipboard-owner-cleanup-failed")
+        } else {
+            Ok(())
+        };
+        if lines != meta.bmHeight
+            || info.bmiHeader.biBitCount != 32
+            || info.bmiHeader.biCompression != BI_RGB
+            || info.bmiHeader.biWidth != meta.bmWidth
+            || info.bmiHeader.biHeight != -meta.bmHeight
+        {
+            return finalize_action(Err("clipboard-bitmap-unavailable"), [freed]);
+        }
+        finalize_action(Ok((width, height, pixels)), [freed])
+    })();
+    finalize_action(copied, [clipboard.close(), owner.close()])
 }
 
 /// The value must have passed the bounded native codec. Authorization is
@@ -457,6 +561,14 @@ pub fn write_png(
 /// supplies live directional sync authorization and must retain/join the worker.
 pub fn observe_changes(
     authorize: impl Fn() -> Result<(), &'static str>,
+    changed: impl FnMut() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    observe_changes_ready(authorize, || Ok(()), changed)
+}
+
+pub(super) fn observe_changes_ready(
+    authorize: impl Fn() -> Result<(), &'static str>,
+    ready: impl FnOnce() -> Result<(), &'static str>,
     mut changed: impl FnMut() -> Result<(), &'static str>,
 ) -> Result<(), &'static str> {
     authorize_operation(&authorize)?;
@@ -466,6 +578,7 @@ pub fn observe_changes(
     }
     let listener = ClipboardListener(owner.0);
     let observed = (|| {
+        ready()?;
         loop {
             authorize_operation(&authorize)?;
             // Wake on messages. The short timeout only checks cancellation and

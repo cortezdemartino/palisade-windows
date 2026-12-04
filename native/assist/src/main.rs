@@ -70,13 +70,16 @@ fn run() -> Result<(), &'static str> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if args.as_slice() == ["--build-info"] {
         palisade_assist_guardian::qualification::target()?;
-        let value = serde_json::json!({"protocol":"palisade.assist.build","version":1,
+        let mut value = serde_json::json!({"protocol":"palisade.assist.build","version":1,
             "origin":palisade_assist_guardian::qualification::ORIGIN,
             "namespace":palisade_assist_guardian::qualification::namespace()?,
             "issuerFingerprint":palisade_assist_guardian::qualification::issuer_pin()?,
             "nativeInput":false,"localYield":false,
             "compiledNativeInput":cfg!(feature="native-input"),
             "compiledNativeResources":cfg!(feature="native-resources")});
+        if cfg!(feature = "native-clipboard-extended") {
+            value["compiledClipboardExtended"] = true.into();
+        }
         return writeln!(std::io::stdout().lock(), "{value}").map_err(|_| "build-info-output");
     }
     if args.len() == 4 && ["--tree-endpoint", "--tree-endpoint-probe"].contains(&args[0].as_str()) {

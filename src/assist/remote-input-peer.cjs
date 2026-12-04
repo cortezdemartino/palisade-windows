@@ -221,9 +221,11 @@ async function createOwnedInputPeer({ enabled = false, session, helperTransport,
     },
     close,
     async sendResource(lane, text, { signal: requestSignal } = {}) {
+      const valid = typeof text === 'string' ? text.length > 0 && text.length <= 16384 && Buffer.byteLength(text) <= 65536 :
+        lane === 'clipboard' && text instanceof Uint8Array && text.byteLength >= 5 && text.byteLength <= 32772;
       const live = () => {
         if (ended || requestSignal?.aborted || !observed || liveness.expired('peer') || !resourceChannels.includes(lane) ||
-            typeof text !== 'string' || !text || text.length > 16384 || Buffer.byteLength(text) > 65536)
+            !valid)
           throw Error('Resource send unavailable');
       };
       live();

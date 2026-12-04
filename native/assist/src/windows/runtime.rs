@@ -116,6 +116,7 @@ impl RuntimeRevoker {
     }
 }
 mod clipboard_image;
+mod clipboard_sync;
 pub struct StreamRuntime {
     generation: String,
     peer: Arc<Mutex<Option<OwnedPeer>>>,
@@ -139,6 +140,8 @@ pub struct StreamRuntime {
     executor_stops: Arc<Mutex<Vec<Arc<StopEvent>>>>,
     image: Option<clipboard_image::Incoming>,
     image_reply: Option<clipboard_image::Reply>,
+    image_out: Option<clipboard_image::Outgoing>,
+    sync: Arc<clipboard_sync::Registry>,
 }
 struct OwnedPeer {
     attempt: String,
@@ -222,6 +225,7 @@ impl PeerRevoker {
 /// an already authenticated peer's health checks and packet admission.
 #[derive(Clone)]
 pub(crate) struct PeerRuntime {
+    sync: Arc<clipboard_sync::Registry>,
     generation: String,
     input_revoker: InputRevoker,
     peer: Arc<Mutex<Option<OwnedPeer>>>,
@@ -790,6 +794,8 @@ impl StreamRuntime {
             expected_track,
             image: None,
             image_reply: None,
+            image_out: None,
+            sync: Arc::new(clipboard_sync::Registry::default()),
         })
     }
     pub(crate) fn source_confirmed(&self) -> Result<bool, &'static str> {
@@ -832,6 +838,7 @@ impl StreamRuntime {
     }
     pub(crate) fn peer_handle(&self) -> Result<PeerRuntime, &'static str> {
         Ok(PeerRuntime {
+            sync: self.sync.clone(),
             generation: self.generation.clone(),
             input_revoker: self.revoker().input_revoker(),
             peer: self.peer.clone(),
@@ -1098,6 +1105,8 @@ impl StreamRuntime {
     }
     pub(crate) fn harvest_prompts(&mut self) {
         self.expire_clipboard_image();
+        self.sync.harvest();
+        self.cleanup_failed |= self.sync.cleanup_failed();
         let mut completed = Vec::new();
         for (id, prompt) in &mut self.prompts {
             let revoked = self
@@ -1117,6 +1126,16 @@ impl StreamRuntime {
         for id in completed {
             self.prompts.remove(&id);
         }
+        if self.cleanup_failed {
+            self.revoker().revoke();
+        }
+    }
+    pub(crate) fn disable_extended_clipboard(&mut self) {
+        self.sync.stop_all();
+        self.cleanup_failed |= self.sync.cleanup_failed();
+        self.image = None;
+        self.image_out = None;
+        self.image_reply = None;
         if self.cleanup_failed {
             self.revoker().revoke();
         }
@@ -1154,10 +1173,27 @@ impl StreamRuntime {
         }
         use crate::resource::TextOperation::*;
         match &operation {
+            SyncOn { text } => return self.enable_clipboard_sync(attempt, text, cancel),
+            SyncPoll { text } => return self.poll_clipboard_sync(attempt, text, cancel),
+            SyncPeer { text } => return self.clipboard_sync_peer(attempt, text),
+            SyncOffPacket { text } => return self.clipboard_sync_off_packet(attempt, text),
+            VerifySend { text } if self.sync.has_packet(text) => {
+                return self.verify_clipboard_sync(attempt, text, cancel);
+            }
             ImageOffer { text } => return self.offer_clipboard_image(attempt, text, cancel),
             ImageChunk { text } => return self.chunk_clipboard_image(attempt, text),
             ImageFinish { text } => return self.finish_clipboard_image(attempt, text, cancel),
             ImageCancel { text } => return self.cancel_clipboard_image(attempt, text),
+            ImageLocalCancel { text } => return self.local_cancel_clipboard_image(attempt, text),
+            ImageSend { text } => return self.offer_outgoing_image(attempt, text, cancel),
+            ImagePeer { text } => return self.outgoing_image_peer(attempt, text),
+            ImageNext { text } => return self.next_outgoing_image(attempt, text),
+            ImageVerifyFrame { text } => {
+                return self.verify_outgoing_image(attempt, text, true, cancel);
+            }
+            VerifySend { text } if self.is_outgoing_image_packet(text) => {
+                return self.verify_outgoing_image(attempt, text, false, cancel);
+            }
             VerifySend { text }
                 if self
                     .image_reply
@@ -1211,6 +1247,11 @@ impl StreamRuntime {
                     (lease::now()?, Instant::now()),
                 )
             })?;
+        }
+        if let Some(message) = &incoming
+            && let Some(result) = self.apply_clipboard_sync(attempt, &original, message, &cancel)
+        {
+            return result;
         }
         let approval = Arc::new(ResourceApproval {
             gate: self.gate.clone(),
@@ -1324,8 +1365,11 @@ impl StreamRuntime {
     /// Blocking retained cleanup, never the urgent path. Attempt every owner
     /// even after an earlier failure; repeated stop cannot erase that failure.
     pub fn stop(&mut self) -> Result<(), &'static str> {
+        self.sync.stop_all();
+        self.cleanup_failed |= self.sync.cleanup_failed();
         self.image = None;
         self.image_reply = None;
+        self.image_out = None;
         self.revoker().revoke();
         for prompt in self.prompts.values() {
             prompt.cancel();
@@ -1390,6 +1434,9 @@ impl StreamRuntime {
     }
 }
 impl PeerRuntime {
+    pub(super) fn disable_clipboard_sync(&self, id: &str) -> bool {
+        self.sync.disable(id)
+    }
     fn resource_authority(
         &self,
         attempt: &str,

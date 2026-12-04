@@ -115,7 +115,7 @@ impl Receive {
         Ok(self.metadata.clone())
     }
 
-    fn publish(
+    pub(super) fn publish(
         &mut self,
         authorize: &mut impl FnMut() -> Result<(), &'static str>,
     ) -> Result<(), &'static str> {

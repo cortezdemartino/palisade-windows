@@ -99,8 +99,25 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
       const value = result.answer;
       if (value?.outcome === 'error') return privatePeer.answer(value, 'text');
       if (!exact(value, ['outcome', 'result']) || value.outcome !== 'ok') return false;
-      if (['verify-send', 'image-chunk', 'image-cancel'].includes(entry.operation.action)) return exact(value.result, []);
-      if (['image-offer', 'image-finish'].includes(entry.operation.action))
+      if (['verify-send', 'image-chunk', 'image-cancel', 'image-verify-frame'].includes(entry.operation.action)) return exact(value.result, []);
+      if (entry.operation.action === 'image-send') return exact(value.result, ['packet', 'transfer']) &&
+        typeof value.result.packet === 'string' && Buffer.byteLength(value.result.packet) <= 2048 &&
+        typeof value.result.transfer === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value.result.transfer);
+      if (entry.operation.action === 'image-peer') return exact(value.result, ['accepted', 'receipt']) &&
+        typeof value.result.accepted === 'boolean' &&
+        [null, 'verified', 'saved', 'integrity-failure', 'rejected', 'cancelled'].includes(value.result.receipt);
+      if (entry.operation.action === 'sync-on') return exact(value.result, ['capability']) &&
+        ['clipboard_to_guest', 'clipboard_to_host'].includes(value.result.capability);
+      if (entry.operation.action === 'sync-peer') return exact(value.result, []);
+      if (['sync-poll', 'sync-off-packet'].includes(entry.operation.action)) return exact(value.result, ['packet']) &&
+        (value.result.packet === null || typeof value.result.packet === 'string' &&
+          value.result.packet.length <= 16384 && Buffer.byteLength(value.result.packet) <= 65536);
+      if (entry.operation.action === 'image-next') return exact(value.result, ['packet', 'frame']) &&
+        (value.result.frame === null && typeof value.result.packet === 'string' && Buffer.byteLength(value.result.packet) <= 2048 ||
+          value.result.packet === null && typeof value.result.frame === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(value.result.frame) &&
+          value.result.frame.length <= 43700 && Buffer.from(value.result.frame, 'base64').length >= 5 &&
+          Buffer.from(value.result.frame, 'base64').length <= 32772);
+      if (['image-offer', 'image-finish', 'image-local-cancel'].includes(entry.operation.action))
         return exact(value.result, ['packet']) && typeof value.result.packet === 'string' &&
           Buffer.byteLength(value.result.packet) <= 2048 && value.result.packet.length > 0;
       const record = value.result;
@@ -249,11 +266,12 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
       api.resourceText = (session, attempt, operation, document, requestSignal) => {
         const keys = operation?.action === 'send' ? ['action', 'grantId', 'version'] : ['action', 'text'];
         if (!privatePeer.operation({ action: 'check', session, attempt }) || !Number.isInteger(document) || document < 0 || document >= 0xffffffff || revoked ||
-            !exact(operation, keys) || !['send', 'receive', 'verify-send', 'image-offer', 'image-chunk', 'image-finish', 'image-cancel'].includes(operation.action) ||
+            !exact(operation, keys) || !['send', 'receive', 'verify-send', 'image-offer', 'image-chunk', 'image-finish', 'image-cancel',
+              'image-send', 'image-peer', 'image-next', 'image-verify-frame', 'image-local-cancel', 'sync-on', 'sync-peer', 'sync-poll', 'sync-off-packet'].includes(operation.action) ||
             (operation.action === 'send' ? !Number.isInteger(operation.version) || operation.version < 1 || operation.version > 3 ||
               typeof operation.grantId !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(operation.grantId) :
               typeof operation.text !== 'string' || !operation.text ||
-              operation.text.length > (operation.action === 'image-chunk' ? 45000 : 16384) ||
+              operation.text.length > (['image-chunk', 'image-verify-frame'].includes(operation.action) ? 45000 : 16384) ||
               Buffer.byteLength(operation.text) > 65536)) return Promise.reject(unavailable());
         return send({ type: 'resource-text', session, attempt, operation, document }, nativeProtocol.NATIVE_LIMITS.requestTimeoutMs, false, requestSignal).then(reply => {
           if (reply.answer.outcome === 'error') throw new nativeProtocol.NativeBridgeError(reply.answer.code);

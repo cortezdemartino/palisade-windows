@@ -18,6 +18,33 @@ pub enum TextOperation {
     ImageCancel {
         text: String,
     },
+    ImageSend {
+        text: String,
+    },
+    ImagePeer {
+        text: String,
+    },
+    ImageNext {
+        text: String,
+    },
+    ImageVerifyFrame {
+        text: String,
+    },
+    ImageLocalCancel {
+        text: String,
+    },
+    SyncOn {
+        text: String,
+    },
+    SyncPoll {
+        text: String,
+    },
+    SyncPeer {
+        text: String,
+    },
+    SyncOffPacket {
+        text: String,
+    },
     #[serde(rename_all = "camelCase")]
     Send {
         version: u8,
@@ -38,7 +65,16 @@ impl Drop for TextOperation {
             | Self::ImageOffer { text }
             | Self::ImageChunk { text }
             | Self::ImageFinish { text }
-            | Self::ImageCancel { text } => text.zeroize(),
+            | Self::ImageCancel { text }
+            | Self::ImageSend { text }
+            | Self::ImagePeer { text }
+            | Self::ImageNext { text }
+            | Self::ImageVerifyFrame { text }
+            | Self::ImageLocalCancel { text }
+            | Self::SyncOn { text }
+            | Self::SyncPoll { text }
+            | Self::SyncPeer { text }
+            | Self::SyncOffPacket { text } => text.zeroize(),
             Self::Send { .. } => (),
         }
     }

@@ -11,6 +11,7 @@ description = "Per-user Palisade Assist endpoint, disabled pending qualification
 default = []
 native-input = []
 native-resources = []
+native-clipboard-extended = ["native-resources"]
 
 [dependencies]
 base64 = "=0.22.1"

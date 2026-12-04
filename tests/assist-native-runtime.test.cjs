@@ -5,7 +5,7 @@ const fs = require('node:fs'), vm = require('node:vm');
 const { NativeBridgeError } = require('../src/assist/native-protocol.cjs');
 const turn = () => new Promise(resolve => setImmediate(resolve));
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
-function setup({ enabled = true, clipboardImageReceive = false } = {}) {
+function setup({ enabled = true, clipboardImageReceive = false, clipboardSync = false } = {}) {
   const requests = [], selections = [], order = [], peerRequests = [], bootstraps = [];
   let bootstrap = async () => { throw new NativeBridgeError("binding-mismatch"); };
   let ice = async () => ({ iceServers: [], iceTransportPolicy: 'all' });
@@ -17,6 +17,7 @@ function setup({ enabled = true, clipboardImageReceive = false } = {}) {
   let options, closed = 0, disposed = 0, fence = null, onStart = async () => ({ operation: 'capture_fixture_01' });
   const lost = new AbortController();
   const channel = {
+    extension: async request => { order.push(request.state); return {}; },
     resourceText: async (...args) => { textCalls.push(args); return text(...args); },
     peerIce: (...args) => ice(...args),
     resourceSession: async (...args) => { bootstraps.push(args); return bootstrap(...args); },
@@ -32,7 +33,7 @@ function setup({ enabled = true, clipboardImageReceive = false } = {}) {
     wait: () => new Promise(() => {}), close: async () => { closed++; },
     signal: lost.signal,
   };
-  const context = { module: { exports: {} }, AbortController,
+  const context = { module: { exports: {} }, AbortController, AbortSignal, setInterval, clearInterval,
     require(name) {
       if (name === './live-channel.cjs') return { openLiveChannel: async () => channel };
       if (name === './native-protocol.cjs') return { NativeBridgeError };
@@ -61,7 +62,7 @@ function setup({ enabled = true, clipboardImageReceive = false } = {}) {
   vm.runInNewContext(fs.readFileSync(require.resolve('../src/assist/native-runtime.cjs'), 'utf8'), context);
   const screen = { getAllDisplays: () => [{ id: 9, bounds: { x: -1000, y: 0, width: 1000, height: 800 } }],
     dipToScreenRect: (_window, bounds) => ({ x: bounds.x * 2, y: 0, width: 2000, height: 1600 }) };
-  const runtime = context.module.exports.createNativeRuntime({ lifecycle: {}, captureOptions: { screen, clipboardImageReceive }, onStatus:value=>statuses.push(value) });
+  const runtime = context.module.exports.createNativeRuntime({ lifecycle: {}, captureOptions: { screen, clipboardImageReceive, clipboardSync }, onStatus:value=>statuses.push(value) });
   const scope = () => { const abort = new AbortController(); return { abort, signal: abort.signal, generation: 7, emit: () => true }; };
   return { runtime, requests, selections, order, scope, options: () => options, closed: () => closed,
     bootstrap: value => { bootstrap = value; }, bootstraps,
@@ -82,10 +83,54 @@ async function textRuntime(options) {
 }
 const textRequest={p:'palisade.assist.native.ext',v:3,op:'resource.send-text',session:peerOffer.session,grantId:peerOffer.grantId};
 
+test('outbound image waits for exact accepted transfer and verifies every binary frame', async () => {
+  const h = await textRuntime({ clipboardImageReceive: true });
+  const transfer = 'image_transfer_01', frame = Buffer.from([0, 0, 0, 0, 1, 2]);
+  const offer = JSON.stringify({ kind: 'clipboard-image', size: 2 });
+  let next = 0;
+  h.text(async (_session, _attempt, op) => {
+    if (op.action === 'image-send') return { transfer, packet: offer };
+    if (op.action === 'image-peer') return { accepted: JSON.parse(op.text).kind === 'file-accept', receipt: null };
+    if (op.action === 'image-next') return next++ === 0 ? { frame: frame.toString('base64'), packet: null } : { packet: 'complete', frame: null };
+    if (op.action === 'image-verify-frame') assert.equal(op.text, frame.toString('base64'));
+    return {};
+  });
+  const result = await h.runtime.dispatch({ ...textRequest, op: 'resource.send-image' }, h.scope());
+  assert.equal(result.transfer, transfer);
+  const peer = h.peerOptions();
+  await peer.onResource('clipboard', JSON.stringify({ kind: 'file-accept', transfer: 'foreign_transfer' }));
+  // Foreign controls cannot advance the staged sender.
+  assert.equal(next, 0);
+  await peer.onResource('clipboard', JSON.stringify({ kind: 'file-accept', transfer }));
+  assert.equal(next, 2);
+  assert.deepEqual(h.outbound.map(x => x.packet), [offer, frame, 'complete']);
+  await h.runtime.stopAll();
+});
+
+test('sync announces on and off through one-use native sends and reports its direction', async () => {
+  const h = await textRuntime({ clipboardSync: true });
+  h.text(async (_session, _attempt, op) => {
+    if (op.action === 'sync-on') return { capability: 'clipboard_to_guest' };
+    if (op.action === 'sync-poll') return { packet: 'native-sync-on' };
+    if (op.action === 'sync-off-packet') return { packet: 'native-sync-off' };
+    return {};
+  });
+  const scope = h.scope(), events = [];
+  scope.emit = event => { events.push(event); return true; };
+  const on = { ...textRequest, op: 'resource.sync', state: 'on' };
+  await h.runtime.dispatch(on, scope);
+  await turn();
+  await h.runtime.dispatch({ ...on, state: 'off' }, scope);
+  assert.deepEqual(events.map(e => [e.capability, e.state]), [['clipboard_to_guest', 'on'], ['clipboard_to_guest', 'off']]);
+  assert.deepEqual(h.outbound.map(x => x.packet), ['native-sync-on', 'native-sync-off']);
+  assert.equal(h.textCalls.filter(call => call[2].action === 'verify-send').length, 2);
+  await h.runtime.stopAll();
+});
+
 test('clipboard image receive keeps wire framing on the owned channel and splits native IPC fragments', async () => {
   const h = await textRuntime({ clipboardImageReceive: true });
   h.text(async (_session, _attempt, operation) => {
-    if (operation.action === 'image-offer') return { packet: 'native-image-accept' };
+    if (operation.action === 'image-offer') return { packet: '{"kind":"file-accept","transfer":"image_transfer_01"}' };
     if (operation.action === 'image-finish') return { packet: 'native-image-receipt' };
     return {};
   });
@@ -104,7 +149,7 @@ test('clipboard image receive keeps wire framing on the owned channel and splits
   assert.equal(first.index, 0); assert.equal(first.offset, 0); assert.equal(first.last, false);
   assert.equal(second.index, 0); assert.equal(second.offset, 32768); assert.equal(second.last, true);
   assert.deepEqual(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(second.data, 'base64')]), frame.subarray(4));
-  assert.deepEqual(h.outbound.map(value => value.packet), ['native-image-accept', 'native-image-receipt']);
+  assert.deepEqual(h.outbound.map(value => value.packet), ['{"kind":"file-accept","transfer":"image_transfer_01"}', 'native-image-receipt']);
   assert(!h.statuses.some(value => value.includes(first.data)));
   await h.runtime.stopAll();
 });

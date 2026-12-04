@@ -11,10 +11,12 @@ const { verifyGuardian } = require('../src/assist/guardian.cjs');
 const { verifyBuildPolicy } = require('./build-assist.cjs');
 const root = path.join(__dirname, '..');
 function selectedFeatures(options = []) {
-  if (!Array.isArray(options) || options.length > 2 || new Set(options).size !== options.length ||
-      options.some(value => !['--native-input', '--clipboard-text'].includes(value))) throw Error('Unknown or repeated qualification build option');
+  if (!Array.isArray(options) || options.length > 3 || new Set(options).size !== options.length ||
+      options.some(value => !['--native-input', '--clipboard-text', '--clipboard-image-and-sync'].includes(value))) throw Error('Unknown or repeated qualification build option');
+  const extended = options.includes('--clipboard-image-and-sync');
   return Object.freeze([...(options.includes('--native-input') ? ['native-input'] : []),
-    ...(options.includes('--clipboard-text') ? ['native-resources'] : [])]);
+    ...(options.includes('--clipboard-text') || extended ? ['native-resources'] : []),
+    ...(extended ? ['native-clipboard-extended'] : [])]);
 }
 function sourceRevision() {
   const settings = { cwd: root, shell: false, windowsHide: true, encoding: 'utf8' };
@@ -75,7 +77,8 @@ async function build(configFile, options = []) {
     if (sourceRevision() !== revision) throw Error('Source changed during qualification packaging');
     record = { format: 'palisade.assist.qualification-build', version: 1, sourceCommit: revision,
       applicationVersion: require('../package.json').version, profile: config,
-      requestedCapabilities: { nativeInput: features.includes('native-input'), clipboardText: features.includes('native-resources') },
+      requestedCapabilities: { nativeInput: features.includes('native-input'), clipboardText: features.includes('native-resources'),
+        ...(features.includes('native-clipboard-extended') ? { clipboardImage: true, clipboardSync: true } : {}) },
       cargoFeatures: features, ...verified, endpointStarted: false, deviceAccepted: false, releaseApproved: false };
   } finally {
     // Preserve a profile someone changed while this build was running.

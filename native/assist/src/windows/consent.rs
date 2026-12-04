@@ -342,10 +342,16 @@ pub(crate) fn confirm_file(
     );
     Ok(unsafe { show(&context, &text, "Receive this file") })
 }
+pub(super) enum ImageChoice {
+    Receive,
+    Copy,
+    Save,
+}
+
 pub(super) fn confirm_incoming_image(
     grant: &StreamGrant,
     detail: &str,
-    copy: bool,
+    choice: ImageChoice,
     cancel: Arc<AtomicBool>,
     session_stop: crate::cancellation::SessionStop,
 ) -> Result<bool, &'static str> {
@@ -373,14 +379,80 @@ pub(super) fn confirm_incoming_image(
         grant.helper_device,
         expiry(grant.expires_at)?
     );
-    Ok(unsafe {
-        show_labeled(
-            &context,
-            &text,
-            if copy { "Copy image" } else { "Receive image" },
-            "Discard",
-        )
-    })
+    let (allow, deny) = match choice {
+        ImageChoice::Receive => ("Receive image", "Discard"),
+        ImageChoice::Copy => ("Copy image", "Other options"),
+        ImageChoice::Save => ("Choose save location", "Discard"),
+    };
+    Ok(unsafe { show_labeled(&context, &text, allow, deny) })
+}
+
+pub(super) fn confirm_send_image(
+    grant: &StreamGrant,
+    cancel: Arc<AtomicBool>,
+    session_stop: crate::cancellation::SessionStop,
+) -> Result<bool, &'static str> {
+    if !cfg!(feature = "native-resources") || cfg!(test) {
+        return Err("native-resources-disabled");
+    }
+    if grant.capability != "clipboard_to_guest"
+        || !safe_identity(&grant.helper_account)
+        || !safe_identity(&grant.helper_device)
+    {
+        return Err("not-granted");
+    }
+    let context = Context {
+        cancel,
+        session_stop: Some(session_stop),
+        input_stop: None,
+        result: Arc::new(Mutex::new(None)),
+        until: Instant::now() + Duration::from_secs(60),
+        alive: Cell::new(false),
+        approval: Cell::new(ApprovalGesture::default()),
+    };
+    let text = format!(
+        "Send the current clipboard PNG to {} (device {})?\r\n\r\nPermission expires: {}\r\nThis action sends one image and does not enable automatic sharing.",
+        grant.helper_account,
+        grant.helper_device,
+        expiry(grant.expires_at)?
+    );
+    Ok(unsafe { show_labeled(&context, &text, "Send clipboard image", "Cancel") })
+}
+
+pub(super) fn confirm_clipboard_sync(
+    grant: &StreamGrant,
+    cancel: Arc<AtomicBool>,
+    session_stop: crate::cancellation::SessionStop,
+) -> Result<bool, &'static str> {
+    if !cfg!(feature = "native-resources") || cfg!(test) {
+        return Err("native-resources-disabled");
+    }
+    if !safe_identity(&grant.helper_account) || !safe_identity(&grant.helper_device) {
+        return Err("not-granted");
+    }
+    let detail = match grant.capability.as_str() {
+        "clipboard_to_guest" => "Automatically share newly copied plain text with this helper.",
+        "clipboard_to_host" => {
+            "Automatically copy new plain text from this helper to this computer's clipboard while their sync is on."
+        }
+        _ => return Err("not-granted"),
+    };
+    let context = Context {
+        cancel,
+        session_stop: Some(session_stop),
+        input_stop: None,
+        result: Arc::new(Mutex::new(None)),
+        until: Instant::now() + Duration::from_secs(60),
+        alive: Cell::new(false),
+        approval: Cell::new(ApprovalGesture::default()),
+    };
+    let text = format!(
+        "Helper: {}\r\nDevice: {}\r\nPermission expires: {}\r\n\r\n{detail}\r\nTurn sync off in Assist to stop this direction.",
+        grant.helper_account,
+        grant.helper_device,
+        expiry(grant.expires_at)?
+    );
+    Ok(unsafe { show_labeled(&context, &text, "Enable temporary sync", "Cancel") })
 }
 
 pub(crate) fn confirm_clipboard(

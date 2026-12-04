@@ -8,11 +8,12 @@ const root = path.join(__dirname, '..');
 
 const { nativeNotices } = require('./native-notices.cjs');
 
-const SENSITIVE_FEATURES = Object.freeze(['native-input', 'native-resources']);
+const SENSITIVE_FEATURES = Object.freeze(['native-input', 'native-resources', 'native-clipboard-extended']);
 function qualificationFeatures(value = '') {
   if (typeof value !== 'string') throw Error('Invalid qualification feature selection');
   const features = value === '' ? [] : value.split(',');
-  if (features.length > 2 || new Set(features).size !== features.length ||
+  if (features.length > 3 || new Set(features).size !== features.length ||
+      (features.includes('native-clipboard-extended') && !features.includes('native-resources')) ||
       features.some(value => !SENSITIVE_FEATURES.includes(value))) throw Error('Invalid qualification feature selection');
   return Object.freeze([...features].sort());
 }
@@ -22,11 +23,14 @@ function verifyBuildPolicy(policy, qualification, features = []) {
   if (!qualification && features.length) throw Error('Sensitive helpers require an isolated qualification build');
   const fields = ['protocol', 'version', 'origin', 'namespace', 'issuerFingerprint', 'nativeInput', 'localYield',
     'compiledNativeInput', 'compiledNativeResources'];
+  const extended = features.includes('native-clipboard-extended');
+  if (extended) fields.push('compiledClipboardExtended');
   if (!policy || Object.keys(policy).sort().join(',') !== fields.sort().join(',') ||
       policy.protocol !== 'palisade.assist.build' || policy.version !== 1 ||
       policy.origin !== (qualification?.origin || 'https://palisade.onyxops.org') ||
       policy.namespace !== (qualification?.namespace || null) || policy.issuerFingerprint !== (qualification?.issuerFingerprint || null) ||
       policy.nativeInput !== false || policy.localYield !== false ||
+      (extended && policy.compiledClipboardExtended !== true) ||
       policy.compiledNativeInput !== features.includes('native-input') ||
       policy.compiledNativeResources !== features.includes('native-resources')) throw Error('Assist compiled policy mismatch');
   return Object.freeze({ ...policy });

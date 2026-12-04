@@ -174,6 +174,21 @@ impl Safety {
             if self.0.lock().map_err(|_| Error::Internal)?.extension != Some((document, version)) {
                 return Err(Error::UnsupportedVersion);
             }
+            if let crate::extension::Operation::Sync {
+                session,
+                grant_id,
+                state: crate::extension::SyncState::Off,
+            } = operation
+            {
+                let state = self.0.lock().map_err(|_| Error::Internal)?;
+                let (peer, _) = state
+                    .peers
+                    .get(&(document, session.clone()))
+                    .ok_or(Error::NotActive)?;
+                if peer.disable_clipboard_sync(grant_id) {
+                    return Ok(json!({}));
+                }
+            }
             // Resource execution remains unavailable until the native brokers
             // and bound encrypted channels are connected. No activity is implied.
             Err(Error::NotActive)
@@ -476,6 +491,11 @@ impl Endpoint {
                         .ok_or(Error::UnsupportedVersion)?,
                 };
                 self.extension_version = Some(chosen);
+                if chosen < 2 {
+                    for session in self.sessions.values_mut() {
+                        session.runtime.disable_extended_clipboard();
+                    }
+                }
                 self.safety.0.lock().map_err(|_| Error::Internal)?.extension =
                     Some((document, chosen));
                 let mut features =
@@ -483,6 +503,10 @@ impl Endpoint {
                 if chosen >= 2 {
                     features = json!({"cleanupEvents":false,"clipboardImage":false,"clipboardSync":false,"clipboardText":false,"dropSurface":false,"fileResume":false,"files":false,"input2":false,"multiFile":false});
                     features["input2"] = self.qualified_input().into();
+                    let extended = self.qualified_clipboard_text()
+                        && cfg!(feature = "native-clipboard-extended");
+                    features["clipboardImage"] = extended.into();
+                    features["clipboardSync"] = extended.into();
                 }
                 if chosen == 3 {
                     features["localYield"] = false.into();
@@ -913,13 +937,22 @@ impl Endpoint {
                 return Err(Error::StaleOperation);
             }
             let version = self.extension_version.ok_or(Error::UnsupportedVersion)?;
-            if version < 2
+            if (version < 2 || !cfg!(feature = "native-clipboard-extended"))
                 && matches!(
                     &operation,
                     crate::resource::TextOperation::ImageOffer { .. }
                         | crate::resource::TextOperation::ImageChunk { .. }
                         | crate::resource::TextOperation::ImageFinish { .. }
                         | crate::resource::TextOperation::ImageCancel { .. }
+                        | crate::resource::TextOperation::ImageSend { .. }
+                        | crate::resource::TextOperation::ImagePeer { .. }
+                        | crate::resource::TextOperation::ImageNext { .. }
+                        | crate::resource::TextOperation::ImageVerifyFrame { .. }
+                        | crate::resource::TextOperation::ImageLocalCancel { .. }
+                        | crate::resource::TextOperation::SyncOn { .. }
+                        | crate::resource::TextOperation::SyncPoll { .. }
+                        | crate::resource::TextOperation::SyncPeer { .. }
+                        | crate::resource::TextOperation::SyncOffPacket { .. }
                 )
             {
                 return Err(Error::UnsupportedVersion);

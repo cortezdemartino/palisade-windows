@@ -9,9 +9,10 @@ pub const MAX_ENCODED: usize = 16 * 1024 * 1024;
 pub const MAX_SIDE: u32 = 16_384;
 pub const MAX_PIXELS: u32 = 33_554_432;
 pub const MAX_CHUNK: usize = 65_536;
+const SEND_CHUNK: usize = 32_768;
 const DECODE_BUDGET: usize = 32 * 1024 * 1024;
 
-fn dimensions(width: u32, height: u32) -> bool {
+pub(crate) fn dimensions(width: u32, height: u32) -> bool {
     (1..=MAX_SIDE).contains(&width)
         && (1..=MAX_SIDE).contains(&height)
         && width * height <= MAX_PIXELS
@@ -117,17 +118,54 @@ pub fn canonicalize(
     pixels.resize(size, 0);
     let frame = reader.next_frame(&mut pixels).map_err(|_| "invalid-png")?;
     reader.finish().map_err(|_| "invalid-png")?;
+    drop(reader);
+    encode(
+        width,
+        height,
+        frame.color_type,
+        frame.bit_depth,
+        pixels.get(..frame.buffer_size()).ok_or("invalid-png")?,
+    )
+}
+
+#[cfg(windows)]
+pub(crate) fn encode_opaque_bitmap(
+    width: u32,
+    height: u32,
+    bgra: &mut [u8],
+) -> Result<CanonicalPng, &'static str> {
+    if !dimensions(width, height) || bgra.len() != (width * height * 4) as usize {
+        return Err("invalid-image-dimensions");
+    }
+    for pixel in bgra.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 255;
+    }
+    encode(
+        width,
+        height,
+        png::ColorType::Rgba,
+        png::BitDepth::Eight,
+        bgra,
+    )
+}
+
+fn encode(
+    width: u32,
+    height: u32,
+    color: png::ColorType,
+    depth: png::BitDepth,
+    pixels: &[u8],
+) -> Result<CanonicalPng, &'static str> {
     let mut output = BoundedOutput(Zeroizing::new(Vec::new()));
     let mut encoder = png::Encoder::new(&mut output, width, height);
-    encoder.set_color(frame.color_type);
-    encoder.set_depth(frame.bit_depth);
+    encoder.set_color(color);
+    encoder.set_depth(depth);
     let mut writer = encoder.write_header().map_err(|_| "png-encode-failed")?;
     let mut stream = writer
         .stream_writer_with_size(MAX_CHUNK)
         .map_err(|_| "png-encode-failed")?;
-    stream
-        .write_all(pixels.get(..frame.buffer_size()).ok_or("invalid-png")?)
-        .map_err(|_| "png-encode-failed")?;
+    stream.write_all(pixels).map_err(|_| "png-encode-failed")?;
     stream.finish().map_err(|_| "png-encode-failed")?;
     writer.finish().map_err(|_| "png-encode-failed")?;
     Ok(CanonicalPng {
@@ -287,11 +325,11 @@ impl<A: Fn() -> Result<(), &'static str>> ImageSend<A> {
             self.image.bytes.zeroize();
             return Err(error);
         }
-        let offset = self.next as usize * MAX_CHUNK;
+        let offset = self.next as usize * SEND_CHUNK;
         if offset >= self.image.bytes.len() {
             return Ok(None);
         }
-        let payload = &self.image.bytes[offset..(offset + MAX_CHUNK).min(self.image.bytes.len())];
+        let payload = &self.image.bytes[offset..(offset + SEND_CHUNK).min(self.image.bytes.len())];
         let mut frame = Zeroizing::new(Vec::new());
         frame
             .try_reserve_exact(4 + payload.len())
@@ -307,7 +345,7 @@ impl<A: Fn() -> Result<(), &'static str>> ImageSend<A> {
             return Err("revoked");
         }
         (self.authorize)()?;
-        if self.next as usize != self.image.bytes.len().div_ceil(MAX_CHUNK) {
+        if self.next as usize != self.image.bytes.len().div_ceil(SEND_CHUNK) {
             return Err("image-incomplete");
         }
         Ok(self.next)

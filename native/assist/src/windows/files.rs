@@ -749,6 +749,89 @@ impl Drop for FileStore {
         self.transfers.clear();
     }
 }
+/// Publish a decoded image chosen through native UI, with the same held-parent,
+/// quarantine and no-overwrite rules used by ordinary incoming files.
+pub(super) fn save_clipboard_png(
+    image: &crate::resource::image::CanonicalPng,
+    operation: Arc<AtomicBool>,
+    authority: crate::cancellation::SessionStop,
+    mut authorize: impl FnMut() -> Result<(), &'static str>,
+) -> Result<bool, &'static str> {
+    let cancellation = Cancellation {
+        session: Arc::new(AtomicBool::new(false)),
+        operation,
+        authority,
+    };
+    let mut check = || {
+        cancellation.live()?;
+        authorize()
+    };
+    check()?;
+    let Some(path) = dialog(true, Some("Palisade clipboard.png"), &cancellation)? else {
+        return Ok(false);
+    };
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("invalid-destination")?;
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        return Err("invalid-destination");
+    }
+    let bytes = image.bytes();
+    let metadata = Metadata {
+        name: name.into(),
+        size: bytes.len() as u64,
+        sha256: hex(&Sha256::digest(bytes)),
+    };
+    metadata.validate()?;
+    check()?;
+    if !super::consent::confirm_selected_file(
+        &path,
+        true,
+        cancellation.operation.clone(),
+        cancellation.authority.clone(),
+    )? {
+        return Ok(false);
+    }
+    check()?;
+    let parent = ParentGuard::open(&path)?;
+    if path.try_exists().map_err(|_| "destination-unavailable")? {
+        return Err("destination-exists");
+    }
+    let temporary = parent.destination(std::ffi::OsStr::new(&format!(
+        ".palisade-save-{}.partial",
+        identifier()?
+    )))?;
+    let file = private_file(&temporary, &parent)?;
+    let mut receive = Receive {
+        temporary,
+        file,
+        parent,
+        metadata,
+        name: name.into(),
+        hash: Sha256::new(),
+        written: 0,
+        verified: false,
+        destination: Some(path),
+        committed: false,
+    };
+    for chunk in bytes.chunks(65_536) {
+        check()?;
+        receive
+            .file
+            .write_all(chunk)
+            .map_err(|_| "destination-write")?;
+        receive.written += chunk.len() as u64;
+    }
+    receive.verify(&mut check)?;
+    receive.publish(&mut check)?;
+    Ok(true)
+}
+
 fn private_file(path: &Path, parent: &ParentGuard) -> Result<File, &'static str> {
     unsafe {
         let mut token = ptr::null_mut();

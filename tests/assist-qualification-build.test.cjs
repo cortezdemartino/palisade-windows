@@ -15,6 +15,8 @@ const policy = (profile = null, features = []) => ({ protocol: 'palisade.assist.
 test('qualification features require explicit closed CLI selections and preserve capture-only default', () => {
   assert.deepEqual(selectedFeatures(), []);
   assert.deepEqual(selectedFeatures(['--clipboard-text', '--native-input']), ['native-input', 'native-resources']);
+  assert.deepEqual(selectedFeatures(['--clipboard-image-and-sync']), ['native-resources', 'native-clipboard-extended']);
+  assert.throws(() => qualificationFeatures('native-clipboard-extended'));
   assert.deepEqual(qualificationFeatures('native-resources,native-input'), ['native-input', 'native-resources']);
   for (const args of [['--all-features'], ['--local-yield'], ['--clipboard-text', '--clipboard-text'], ['--native-input', '--execute'], [true]])
     assert.throws(() => selectedFeatures(args));
@@ -32,6 +34,9 @@ test('compiled Cargo flags are independently checked rather than inferred from n
   assert.throws(() => verifyBuildPolicy(policy(fixture), fixture, ['native-resources']));
   assert.throws(() => verifyBuildPolicy(policy(null, ['native-input']), null, ['native-input']));
   assert.throws(() => verifyBuildPolicy(policy(fixture), fixture, ['--all-features']));
+  const extended = { ...policy(fixture, ['native-resources']), compiledClipboardExtended: true };
+  assert.deepEqual(verifyBuildPolicy(extended, fixture, ['native-resources', 'native-clipboard-extended']), extended);
+  assert.throws(() => verifyBuildPolicy(extended, fixture, ['native-resources']));
 });
 
 function buildHarness({ profile = null, env = {}, actualPolicy } = {}) {

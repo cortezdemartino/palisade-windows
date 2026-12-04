@@ -1404,6 +1404,22 @@ impl SessionGate {
         instant: Instant,
     ) -> Result<u64, &'static str> {
         self.authorize(id, direction, now, instant)?;
+        self.allocate_clipboard_sequence(id)
+    }
+
+    pub(crate) fn next_clipboard_refusal_sequence(
+        &mut self,
+        id: &str,
+        now: u64,
+        instant: Instant,
+    ) -> Result<u64, &'static str> {
+        if self.resource_transport_grant(id, now, instant)?.capability != "clipboard_to_host" {
+            return Err("not-granted");
+        }
+        self.allocate_clipboard_sequence(id)
+    }
+
+    fn allocate_clipboard_sequence(&mut self, id: &str) -> Result<u64, &'static str> {
         let next = self
             .outgoing_sequences
             .get(id)
@@ -1412,6 +1428,25 @@ impl SessionGate {
             .ok_or("sequence-exhausted")?;
         self.outgoing_sequences.insert(id.into(), next);
         Ok(next)
+    }
+
+    pub(crate) fn receive_clipboard_reply(
+        &mut self,
+        (session, id, generation, seq): (&str, &str, u64, u64),
+        peer: &Arc<AtomicBool>,
+        (now, instant): (u64, Instant),
+    ) -> Result<(), &'static str> {
+        if session != self.binding.session
+            || !self.current_resource_peer(peer)
+            || seq > 9_007_199_254_740_991
+            || self
+                .authorize(id, "clipboard_to_guest", now, instant)?
+                .generation
+                != generation
+        {
+            return Err("binding-mismatch");
+        }
+        self.check_sequence(id, seq, instant, true)
     }
     pub fn check_message(
         &mut self,

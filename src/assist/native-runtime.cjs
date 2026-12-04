@@ -13,13 +13,29 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
   if (!lifecycle || launches.has(lifecycle)) throw Error('Assist runtime already reserved');
   launches.add(lifecycle);
   let ended = false, failed = false, closing = null, document = null;
+  let extendedClipboard = null;
+  const canReceiveImages = () => captureOptions?.clipboardImageReceive === true || extendedClipboard?.clipboardImage === true;
+  const canSyncClipboard = () => captureOptions?.clipboardSync === true || extendedClipboard?.clipboardSync === true;
   const report = text => { try { onStatus(text); } catch {} };
+  const imageStatus = (emit, session, progress, state) => {
+    if (!progress || !Number.isSafeInteger(progress.total) || progress.total < 1 || progress.total > 16 * 1024 * 1024) return;
+    emit?.({ event: 'resource.status', session, kind: 'image', reason: null, resumable: false,
+      ...progress, bytes: Math.min(progress.bytes, progress.total), state });
+  };
   report('Starting native endpoint');
   const opening = openLiveChannel({ lifecycle, binary, manifestFile, probe, ownedTree: true, endpoint: true });
   let publication = null;
   const sourceFences = new Map();
   const inputFences = new Map();
   const peers = new Map();
+  function endSync(entry, id) {
+    const sync = entry.sync?.get(id);
+    if (!sync) return null;
+    entry.sync.delete(id);
+    sync.cancel.abort();
+    clearInterval(sync.timer);
+    return sync;
+  }
   const replacements = new Set();
   function fenceOwnedPeer(session, entry) {
     entry.closed = true;
@@ -131,7 +147,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
       } finally { replacements.delete(request.session); }
     }
     const entry = { peer: null, closed: false, attempt: null, sealed: null, sourceOperation: null, generation: null,
-      grantId: request.grantId, retire: scope.retire, replacing: false, resources: false, inputClosed: false, controlReported: false };
+      grantId: request.grantId, retire: scope.retire, emitResource: scope.emitResource, replacing: false, resources: false, inputClosed: false, controlReported: false };
     // Reserve before the first await; concurrent offers cannot create two peers.
     peers.set(request.session, entry);
     own(entry);
@@ -190,11 +206,12 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         entry.controlReported = true; report('Remote control active');
       };
       const { createOwnedInputPeer } = require('./remote-input-peer.cjs');
-      const imageOperation = async (action, text) => {
+      const imageOperation = async (action, text, signal = scope.signal) => {
         current();
-        const result = await channel.resourceText(request.session, entry.attempt, { action, text }, scope.generation, scope.signal);
+        const result = await channel.resourceText(request.session, entry.attempt, { action, text }, scope.generation, signal);
         current();
-        if (result.packet) await entry.peer.sendResource('clipboard', result.packet, { signal: scope.signal });
+        if (result.packet) await entry.peer.sendResource('clipboard', result.packet, { signal });
+        return result;
       };
       const peer = await createOwnedInputPeer({ enabled: true, session: request.session,
         helperTransport: prepared.helperTransport, inputProfile: prepared.profile, signal: scope.signal,
@@ -204,7 +221,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           current();
           if (lane !== 'clipboard') throw new NativeBridgeError('transport-mismatch');
           if (typeof text !== 'string') {
-            if (captureOptions?.clipboardImageReceive !== true || !entry.imageIncoming) return;
+            if (!canReceiveImages() || !entry.imageIncoming) return;
             const frame = Buffer.from(text.buffer, text.byteOffset, text.byteLength);
             if (frame.length < 5 || frame.length > 65540) throw new NativeBridgeError('invalid-message');
             const index = frame.readUInt32BE(0), payload = frame.subarray(4);
@@ -212,22 +229,81 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
               for (let offset = 0; offset < payload.length; offset += 32768) {
                 const end = Math.min(offset + 32768, payload.length);
                 await imageOperation('image-chunk', JSON.stringify({ index, offset,
-                  last: end === payload.length, data: payload.subarray(offset, end).toString('base64') }));
+                  last: end === payload.length, data: payload.subarray(offset, end).toString('base64') }), entry.incomingImageCancel.signal);
+              }
+              if (entry.incomingImageProgress) {
+                entry.incomingImageProgress.bytes += payload.length;
+                if (index % 16 === 0) imageStatus(scope.emitResource, request.session, entry.incomingImageProgress, 'transferring');
               }
             } catch {
               entry.imageIncoming = false; report('Clipboard image transfer stopped');
             }
             return;
           }
-          let kind;
-          try { kind = JSON.parse(text)?.kind; } catch {}
+          let packet;
+          try { packet = JSON.parse(text); } catch {}
+          const kind = packet?.kind;
+          if (kind === 'clipboard-sync') {
+            if (canSyncClipboard()) {
+              try { await imageOperation('sync-peer', text); } catch { report('Peer clipboard sync could not be verified'); }
+            }
+            return;
+          }
+          if (entry.imageOutgoing && packet?.transfer === entry.imageOutgoing &&
+              ['file-accept', 'file-reject', 'file-cancel', 'file-receipt'].includes(kind)) {
+            const signal = entry.outgoingImageCancel.signal;
+            try {
+              const state = await channel.resourceText(request.session, entry.attempt,
+                { action: 'image-peer', text }, scope.generation, signal);
+              current();
+              if (!state.accepted) {
+                const verified = ['verified', 'saved'].includes(state.receipt);
+                imageStatus(scope.emitResource, request.session, entry.outgoingImageProgress, verified ? 'complete' : 'cancelled');
+                entry.imageOutgoing = null;
+                entry.outgoingImageCancel = null;
+                entry.outgoingImageProgress = null;
+                report(verified ? 'Helper verified clipboard image' : 'Clipboard image transfer ended');
+                return;
+              }
+              for (;;) {
+                current();
+                const next = await channel.resourceText(request.session, entry.attempt,
+                  { action: 'image-next', text: packet.transfer }, scope.generation, signal);
+                current();
+                const frame = next.packet ?? Buffer.from(next.frame, 'base64');
+                await entry.peer.sendResource('clipboard', frame, { signal });
+                if (next.packet) {
+                  imageStatus(scope.emitResource, request.session, entry.outgoingImageProgress, 'verifying');
+                  break;
+                }
+                entry.outgoingImageProgress.bytes += frame.length - 4;
+                if (frame.readUInt32BE(0) % 16 === 0)
+                  imageStatus(scope.emitResource, request.session, entry.outgoingImageProgress, 'transferring');
+              }
+            } catch { report('Clipboard image transfer stopped'); }
+            return;
+          }
+          if (['file-accept', 'file-reject', 'file-receipt'].includes(kind)) return;
           if (kind === 'clipboard-image' || kind === 'file-complete' || kind === 'file-cancel') {
-            if (captureOptions?.clipboardImageReceive !== true) return;
+            if (!canReceiveImages()) return;
             const action = { 'clipboard-image': 'image-offer', 'file-complete': 'image-finish', 'file-cancel': 'image-cancel' }[kind];
             if (Boolean(entry.imageIncoming) === (kind === 'clipboard-image')) return;
             try {
-              await imageOperation(action, text);
-              entry.imageIncoming = kind === 'clipboard-image';
+              const result = await imageOperation(action, text, entry.incomingImageCancel?.signal ?? scope.signal);
+              if (kind === 'clipboard-image' && JSON.parse(result.packet).kind === 'file-accept') {
+                entry.imageIncoming = JSON.parse(result.packet).transfer;
+                entry.incomingImageCancel = new AbortController();
+                entry.incomingImageProgress = { transfer: entry.imageIncoming, direction: 'to-host', bytes: 0, total: packet.size };
+                imageStatus(scope.emitResource, request.session, entry.incomingImageProgress, 'transferring');
+              } else {
+                const receipt = kind === 'file-complete' && result.packet ? JSON.parse(result.packet).result : null;
+                const state = ['verified', 'saved'].includes(receipt) ? 'complete' : receipt === 'rejected' ? 'rejected' :
+                  receipt === 'integrity-failure' ? 'failed' : 'cancelled';
+                imageStatus(scope.emitResource, request.session, entry.incomingImageProgress, state);
+                entry.imageIncoming = null;
+                entry.incomingImageCancel = null;
+                entry.incomingImageProgress = null;
+              }
             } catch {
               entry.imageIncoming = false; report('Clipboard image transfer stopped');
             }
@@ -249,7 +325,9 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         onResourceSend: async (lane, text, _connectionSignal, requestSignal) => {
           current();
           if (lane !== 'clipboard') throw new NativeBridgeError('transport-mismatch');
-          await channel.resourceText(request.session, entry.attempt, { action: 'verify-send', text }, scope.generation, requestSignal ?? scope.signal);
+          const operation = typeof text === 'string' ? { action: 'verify-send', text } :
+            { action: 'image-verify-frame', text: Buffer.from(text).toString('base64') };
+          await channel.resourceText(request.session, entry.attempt, operation, scope.generation, requestSignal ?? scope.signal);
           current();
         },
         onObserved: async fingerprint => {
@@ -292,6 +370,9 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         },
         onClosed: () => {
           entry.closed = true; rejectSeal(new NativeBridgeError('stopped'));
+          entry.incomingImageCancel?.abort();
+          entry.outgoingImageCancel?.abort();
+          for (const id of entry.sync?.keys() ?? []) endSync(entry, id);
           const wasCurrent = peers.get(request.session) === entry && !entry.replacing && !ended;
           if (wasCurrent && prepared.profile !== 'resources' && !entry.inputClosed) {
             report('Control revoked; cleanup pending');
@@ -357,6 +438,97 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
       const channel = await opening;
       await configured;
       if (ended || failed || scope.signal.aborted) throw new NativeBridgeError('stopped');
+      if (extensionRequest && request.op === 'resource.cancel' && canReceiveImages()) {
+        const entry = peers.get(request.session);
+        if (entry?.peer && !entry.closed && (entry.imageIncoming === request.transfer || entry.imageOutgoing === request.transfer)) {
+          const progress = entry.imageIncoming === request.transfer ? entry.incomingImageProgress : entry.outgoingImageProgress;
+          if (entry.imageIncoming === request.transfer) {
+            entry.incomingImageCancel?.abort(); entry.incomingImageCancel = null; entry.imageIncoming = null;
+          } else {
+            entry.outgoingImageCancel?.abort(); entry.outgoingImageCancel = null; entry.imageOutgoing = null;
+          }
+          try {
+            const result = await channel.resourceText(request.session, entry.attempt,
+              { action: 'image-local-cancel', text: request.transfer }, scope.generation, scope.signal);
+            await entry.peer.sendResource('clipboard', result.packet, { signal: scope.signal });
+            imageStatus(scope.emit, request.session, progress, 'cancelled');
+            return {};
+          } catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }
+        }
+      }
+      if (extensionRequest && request.op === 'resource.sync' && canSyncClipboard()) {
+        const entry = peers.get(request.session);
+        if (!entry?.peer || entry.closed || !entry.resourceChannels?.includes('clipboard')) throw new ExtBridgeError('not-active');
+        const publish = (capability, state, reason = null) => scope.emit({ event: 'sync.status',
+          session: request.session, capability, state, reason });
+        const native = (action, signal = scope.signal) => channel.resourceText(request.session, entry.attempt,
+          { action, text: request.grantId }, scope.generation, signal);
+        try {
+          if (request.state === 'off') {
+            const sync = endSync(entry, request.grantId);
+            await channel.extension(request, scope.generation);
+            if (sync?.capability === 'clipboard_to_guest') {
+              const off = await native('sync-off-packet');
+              if (off.packet) await entry.peer.sendResource('clipboard', off.packet, { signal: scope.signal });
+            }
+            if (sync?.capability) publish(sync.capability, 'off', 'local-stop');
+            return {};
+          }
+          entry.sync ??= new Map();
+          if (entry.sync.has(request.grantId)) throw new ExtBridgeError('busy');
+          const sync = { cancel: new AbortController(), capability: null, timer: null };
+          entry.sync.set(request.grantId, sync);
+          try {
+            const result = await native('sync-on', AbortSignal.any([scope.signal, sync.cancel.signal]));
+            if (entry.closed || sync.cancel.signal.aborted) throw new ExtBridgeError('cancelled');
+            sync.capability = result.capability;
+            if (sync.capability === 'clipboard_to_guest') {
+              let pending = false;
+              const poll = async () => {
+                if (pending || sync.cancel.signal.aborted || entry.closed) return;
+                pending = true;
+                try {
+                  const next = await native('sync-poll', sync.cancel.signal);
+                  if (next.packet && !sync.cancel.signal.aborted && !entry.closed)
+                    await entry.peer.sendResource('clipboard', next.packet, { signal: sync.cancel.signal });
+                } catch {
+                  if (!sync.cancel.signal.aborted) {
+                    endSync(entry, request.grantId);
+                    void channel.extension({ ...request, state: 'off' }, scope.generation).catch(() => {});
+                    entry.emitResource?.({ event: 'sync.status', session: request.session,
+                      capability: sync.capability, state: 'off', reason: 'error' });
+                  }
+                } finally { pending = false; }
+              };
+              sync.timer = setInterval(() => { void poll(); }, 1000);
+              sync.timer.unref?.();
+              void poll();
+            }
+            publish(sync.capability, 'on');
+            return {};
+          } catch (error) {
+            endSync(entry, request.grantId);
+            void channel.extension({ ...request, state: 'off' }, scope.generation).catch(() => {});
+            throw error;
+          }
+        } catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }
+      }
+      if (extensionRequest && request.op === 'resource.send-image' && canReceiveImages()) {
+        const entry = peers.get(request.session);
+        if (!entry?.peer || entry.closed || !entry.resourceChannels?.includes('clipboard')) throw new ExtBridgeError('not-active');
+        try {
+          const result = await channel.resourceText(request.session, entry.attempt,
+            { action: 'image-send', text: request.grantId }, scope.generation, scope.signal);
+          if (ended || entry.closed || scope.signal.aborted || peers.get(request.session) !== entry)
+            throw new ExtBridgeError('cancelled');
+          entry.imageOutgoing = result.transfer;
+          entry.outgoingImageCancel = new AbortController();
+          entry.outgoingImageProgress = { transfer: result.transfer, direction: 'to-guest', bytes: 0, total: JSON.parse(result.packet).size };
+          await entry.peer.sendResource('clipboard', result.packet, { signal: scope.signal });
+          imageStatus(scope.emit, request.session, entry.outgoingImageProgress, 'offered');
+          report('Clipboard image offered'); return { transfer: result.transfer };
+        } catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }
+      }
       if (extensionRequest && request.op === 'resource.send-text') {
         const entry = peers.get(request.session);
         if (!entry?.peer || entry.closed || !entry.resourceChannels?.includes('clipboard')) throw new ExtBridgeError('not-active');
@@ -372,7 +544,18 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           report('Clipboard text queued on the secure channel'); return { transfer: result.transfer };
         } catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }
       }
-      if (extensionRequest) return await channel.extension(request, scope.generation);
+      if (extensionRequest) {
+        const result = await channel.extension(request, scope.generation);
+        if (request.op === 'ext.hello' && !scope.signal.aborted && !ended) {
+          extendedClipboard = result.version >= 2 ? result.features : null;
+          if (!canSyncClipboard()) {
+            for (const entry of peers.values()) {
+              for (const id of entry.sync?.keys() ?? []) endSync(entry, id);
+            }
+          }
+        }
+        return result;
+      }
       if (request.op === 'grant.offer') {
         let offered;
         try { offered = JSON.parse(request.grant)?.grant; } catch {}
