@@ -7,6 +7,8 @@ use palisade_assist_guardian::{
     input::{Action, InputProfile, Ledger},
     stream::{Binding, SessionGate, SignedStreamGrant, SignedStreamLease},
 };
+#[path = "release_authority/immediate.rs"]
+mod immediate;
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
@@ -28,9 +30,87 @@ struct Trace {
     fail_empty_intents: usize,
     require_registration: bool,
     intent_calls: usize,
+    immediate: Option<ImmediateTrace>,
+}
+
+#[derive(Default)]
+struct ImmediateTrace {
+    physical: bool,
+    helper: bool,
+    pending: bool,
+    uncertain: bool,
+    stop_on_delivery: Option<Arc<AtomicBool>>,
+    stop_on_reopen: Option<Arc<AtomicBool>>,
+    previous: Option<palisade_assist_guardian::cooperative::immediate::Request>,
+    replay: bool,
+    deliveries: usize,
 }
 struct Fake(Rc<RefCell<Trace>>);
 impl Backend for Fake {
+    fn arbitrate(
+        &mut self,
+        request: palisade_assist_guardian::cooperative::immediate::Request,
+        operation: palisade_assist_guardian::cooperative::immediate::Operation<'_>,
+    ) -> Result<palisade_assist_guardian::cooperative::immediate::Receipt, &'static str> {
+        use palisade_assist_guardian::cooperative::immediate::{Operation, Outcome, Receipt};
+        let mut trace = self.0.borrow_mut();
+        let trace = trace.immediate.as_mut().ok_or("cooperative-unavailable")?;
+        if trace.replay {
+            return Ok(Receipt {
+                request: trace.previous.unwrap(),
+                outcome: Outcome::Ready,
+            });
+        }
+        trace.previous = Some(request);
+        let outcome = match operation {
+            Operation::Quiesce => Outcome::Quiesced,
+            Operation::Readiness => {
+                if trace.physical {
+                    Outcome::Busy
+                } else {
+                    Outcome::Ready
+                }
+            }
+            Operation::Reopen => {
+                if let Some(stop) = trace.stop_on_reopen.take() {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if trace.physical {
+                    Outcome::Busy
+                } else {
+                    Outcome::Opened
+                }
+            }
+            Operation::Deliver { action, allowed } => {
+                if let Some(stop) = trace.stop_on_delivery.take() {
+                    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if !allowed() || trace.physical {
+                    Outcome::Busy
+                } else {
+                    if let Action::Button { down, .. } = action {
+                        trace.helper = *down;
+                    }
+                    trace.deliveries += 1;
+                    Outcome::Delivered
+                }
+            }
+            Operation::Reconcile(_) if trace.uncertain => Outcome::Uncertain,
+            Operation::Reconcile(_) if trace.pending => Outcome::Pending,
+            Operation::Reconcile(_) if !trace.helper => Outcome::NeverDelivered,
+            Operation::Reconcile(_) => {
+                trace.helper = false;
+                if trace.physical {
+                    Outcome::HandedOver
+                } else {
+                    Outcome::Released
+                }
+            }
+            Operation::Revoke => Outcome::Revoked,
+            Operation::Settle => Outcome::Settled,
+        };
+        Ok(Receipt { request, outcome })
+    }
     fn requires_registration(&self) -> bool {
         self.0.borrow().require_registration
     }

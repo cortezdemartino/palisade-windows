@@ -286,6 +286,7 @@ pub struct ExecutionPermit {
     until: Instant,
     action: crate::input::Action,
     executor: Option<crate::executor::ExecutorIdentity>,
+    packet_timing: Option<(Instant, Instant)>,
 }
 /// Native-owned setup witness. It never authorizes an input operation and cannot
 /// be constructed or deserialized from a page or a transport packet.
@@ -309,6 +310,12 @@ pub(crate) enum InputOffer {
     Replacement,
 }
 impl ExecutionPermit {
+    pub(crate) fn before_deadline(&self, instant: Instant) -> bool {
+        instant < self.until && self.packet_timing.is_some_and(|(_, until)| instant < until)
+    }
+    pub(crate) fn packet_ingress(&self) -> Option<Instant> {
+        self.packet_timing.map(|(ingress, _)| ingress)
+    }
     pub(crate) fn executor_registration(&self) -> Option<(crate::executor::ExecutorIdentity, u64)> {
         self.executor.map(|id| (id, self.instance))
     }
@@ -1497,6 +1504,21 @@ impl SessionGate {
     pub(crate) fn input_epoch(&self) -> u64 {
         self.input_epoch
     }
+    pub(crate) fn matches_input_generation(&self, instance: u64, epoch: u64) -> bool {
+        self.matches_input_instance(instance) && self.input_epoch == epoch
+    }
+    pub(crate) fn matches_input_instance(&self, instance: u64) -> bool {
+        self.instance == instance
+    }
+    pub(crate) fn matches_input_executor(
+        &self,
+        identity: crate::executor::ExecutorIdentity,
+        instance: Option<u64>,
+    ) -> bool {
+        instance == Some(self.instance)
+            && self.executor.is_some_and(|(id, _)| id == identity)
+            && self.cleanup_required.is_none()
+    }
     pub fn verify_peer(&mut self, fingerprint: &str) -> Result<(), &'static str> {
         if self.ended || fingerprint != self.binding.helper_transport {
             self.stop();
@@ -1611,6 +1633,7 @@ impl SessionGate {
             until: instant + Duration::from_millis(100),
             action: message.action.clone(),
             executor: self.executor.map(|(id, _)| id),
+            packet_timing: None,
         })
     }
     /// Profile2 authority and sequence checks precede age observation so forged
@@ -1654,7 +1677,7 @@ impl SessionGate {
         timing: (Instant, Instant),
     ) -> Result<(ExecutionPermit, crate::input::Message, Instant), &'static str> {
         let (ingress, instant) = timing;
-        let (permit, message) = match crate::input::parse(raw) {
+        let (mut permit, message) = match crate::input::parse(raw) {
             Ok(message) => (
                 self.permit(&message, source_generation, now, instant)?,
                 message,
@@ -1680,6 +1703,7 @@ impl SessionGate {
         if instant < ingress || instant >= until {
             return Err("stale-input");
         }
+        permit.packet_timing = Some((ingress, until));
         Ok((permit, message, until))
     }
     /// Semantic input authority for the native scheduler. This cannot be made
@@ -2533,6 +2557,7 @@ mod request_tests {
             until: t + Duration::from_millis(100),
             action: crate::input::Action::ReleaseAll,
             executor: None,
+            packet_timing: None,
         };
         gate.validate_permit(&permit, 1, now, t).unwrap();
         flag.store(true, Ordering::SeqCst);

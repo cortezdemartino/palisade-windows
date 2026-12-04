@@ -2,6 +2,7 @@
 //! by a page, or OS effects. The executor retains all cleanup ownership.
 use crate::{executor::Source, grant::token, input::Action};
 use serde::{Deserialize, Serialize};
+pub mod immediate;
 use std::{
     collections::BTreeSet,
     sync::{
@@ -52,6 +53,9 @@ impl InputFence {
     }
     pub fn generation(&self) -> u64 {
         self.word.load(Ordering::SeqCst) >> 1
+    }
+    fn is_terminal(&self) -> bool {
+        self.terminal.load(Ordering::SeqCst)
     }
     pub fn check(&self, generation: u64) -> Result<(), &'static str> {
         if self.terminal.load(Ordering::SeqCst) {

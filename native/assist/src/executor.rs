@@ -1,4 +1,6 @@
 //! One-shot permits, write-ahead intent and fenced cleanup, shared by native and test backends.
+mod immediate;
+use crate::cooperative::immediate::{Operation, Outcome, Receipt, Request, Scope};
 use crate::{
     input::{Action, Ledger},
     stream::{ExecutionPermit, SessionGate},
@@ -101,6 +103,15 @@ pub trait Backend {
     fn cooperative_ready(&self) -> bool {
         false
     }
+    /// Immediate handoff requires operation-specific delivery evidence, including
+    /// source-aware terminal reconciliation. The ordinary OS adapter inherits refusal.
+    fn arbitrate(
+        &mut self,
+        _request: Request,
+        _operation: Operation<'_>,
+    ) -> Result<Receipt, &'static str> {
+        Err("cooperative-unavailable")
+    }
     fn retain_cleanup(&self) -> bool {
         false
     }
@@ -150,6 +161,11 @@ enum Admission {
         release: bool,
         interrupted: bool,
     },
+    Immediate {
+        fence: Arc<crate::cooperative::InputFence>,
+        scope: Scope,
+        interrupted: bool,
+    },
 }
 impl Admission {
     fn check(&mut self) -> Result<(), &'static str> {
@@ -167,12 +183,24 @@ impl Admission {
                 }
                 result
             }
+            Self::Immediate {
+                fence,
+                scope,
+                interrupted,
+            } => {
+                let result = fence.check(scope.observation);
+                *interrupted |= result == Err("yielded");
+                result
+            }
         }
     }
     fn nonterminal(&self, result: Result<(), &'static str>) -> bool {
         matches!(
             self,
             Self::Cooperative {
+                interrupted: true,
+                ..
+            } | Self::Immediate {
                 interrupted: true,
                 ..
             }
@@ -195,6 +223,9 @@ pub struct Executor<B: Backend> {
     cleanup_pending: bool,
     mirror_failed: bool,
     receipt_issued: bool,
+    immediate_scope: Option<Scope>,
+    arbitration_serial: u64,
+    immediate_settled: bool,
 }
 impl<B: Backend> Executor<B> {
     pub fn heartbeat(
@@ -204,6 +235,9 @@ impl<B: Backend> Executor<B> {
         now: u64,
         instant: Instant,
     ) -> Result<(), &'static str> {
+        if self.immediate_scope.is_some() {
+            return Err("cooperative-bound");
+        }
         let result = (|| {
             gate.tick(now, instant)?;
             if self.stopped() || self.epoch.is_some_and(|epoch| epoch != gate.input_epoch()) {
@@ -234,6 +268,9 @@ impl<B: Backend> Executor<B> {
             cleanup_pending: false,
             mirror_failed: false,
             receipt_issued: false,
+            immediate_scope: None,
+            arbitration_serial: 0,
+            immediate_settled: false,
         }
     }
     pub fn registered(
@@ -266,6 +303,9 @@ impl<B: Backend> Executor<B> {
         action: &Action,
         clock: impl FnMut() -> Result<(u64, Instant), &'static str>,
     ) -> Result<(), &'static str> {
+        if self.immediate_scope.is_some() {
+            return Err("cooperative-bound");
+        }
         self.dispatch_checked(permit, gate, source, action, clock, Admission::Legacy)
     }
     pub fn dispatch_cooperative(
@@ -277,7 +317,7 @@ impl<B: Backend> Executor<B> {
         scheduler: &mut crate::cooperative::LocalYield,
         mut clock: impl FnMut() -> Result<(u64, Instant), &'static str>,
     ) -> Result<(), &'static str> {
-        if !self.backend.cooperative_ready() {
+        if self.immediate_scope.is_some() || !self.backend.cooperative_ready() {
             return Err("cooperative-unavailable");
         }
         let (now, instant) = clock()?;
@@ -398,7 +438,33 @@ impl<B: Backend> Executor<B> {
                 if self.stopped() {
                     return Err("revoked");
                 }
-                self.backend.apply(source, &step)?;
+                if let Admission::Immediate { scope, fence, .. } = &admission {
+                    let launch_stop = self.stop.clone();
+                    let session_stop = self.session_stop.clone();
+                    let observation = scope.observation;
+                    let allowed = || {
+                        !launch_stop.load(Ordering::SeqCst)
+                            && !session_stop.as_ref().is_some_and(|stop| stop.is_stopped())
+                            && fence.check(observation).is_ok()
+                            && permit.before_deadline(Instant::now())
+                    };
+                    match self.disposition(
+                        *scope,
+                        Operation::Deliver {
+                            action: &step,
+                            allowed: &allowed,
+                        },
+                    )? {
+                        Outcome::Delivered => (),
+                        Outcome::Busy => {
+                            admission.check()?;
+                            return Err("delivery-interrupted");
+                        }
+                        _ => return Err("delivery-uncertain"),
+                    }
+                } else {
+                    self.backend.apply(source, &step)?;
+                }
                 if !down {
                     self.ledger.plan(&step)?;
                     if let Some(owned) = self.owners.get_mut(&owner) {
@@ -421,7 +487,11 @@ impl<B: Backend> Executor<B> {
         if admission.nonterminal(result) {
             self.cleanup_pending = true;
         } else if result.is_err() {
-            gate.suspend_input();
+            if self.immediate_scope.is_none_or(|scope| {
+                gate.matches_input_generation(scope.instance, scope.authority_epoch)
+            }) {
+                gate.suspend_input();
+            }
             self.stop.store(true, Ordering::SeqCst);
             let _ = self.release_owned(source);
         }
@@ -451,6 +521,26 @@ impl<B: Backend> Executor<B> {
                 return Err("native-input-disabled");
             }
             self.stop.store(true, Ordering::SeqCst);
+            if let Some(scope) = self.immediate_scope {
+                if scope.source != source.generation {
+                    return Err("source-changed");
+                }
+                if self.immediate_settled {
+                    self.cleanup_pending = false;
+                    return Ok(());
+                }
+                if self.disposition(scope, Operation::Revoke)? != Outcome::Revoked {
+                    return Err("cleanup-uncertain");
+                }
+                self.reconcile_immediate(scope)?;
+                self.cleanup_pending = true;
+                if self.disposition(scope, Operation::Settle)? != Outcome::Settled {
+                    return Err("cleanup-uncertain");
+                }
+                self.immediate_settled = true;
+                self.cleanup_pending = false;
+                return Ok(());
+            }
             self.backend.fence()?;
             self.backend.prepare()?;
             for action in self.ledger.clone().releases() {
@@ -478,6 +568,9 @@ impl<B: Backend> Executor<B> {
         source: &Source,
         local: &crate::cooperative::LocalHolds,
     ) -> Result<Vec<(Action, YieldDisposition)>, &'static str> {
+        if self.immediate_scope.is_some() {
+            return Err("cooperative-bound");
+        }
         self.last_source = Some(source.clone());
         self.cleanup_pending = true;
         let result = (|| {
@@ -549,7 +642,11 @@ impl<B: Backend> Executor<B> {
 }
 impl<B: Backend> Drop for Executor<B> {
     fn drop(&mut self) {
-        if self.enabled && (self.ledger.held() || self.cleanup_pending) {
+        if self.enabled
+            && (self.ledger.held()
+                || self.cleanup_pending
+                || (self.immediate_scope.is_some() && !self.immediate_settled))
+        {
             if let Some(source) = self.last_source.clone() {
                 loop {
                     if self.release_owned(&source).is_ok() || !self.backend.retain_cleanup() {
