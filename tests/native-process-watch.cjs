@@ -10,6 +10,15 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $owned = @()
 try {
+  # Initialize Windows PowerShell JSON and Process members before the timed
+  # fixture starts. The real proof still requires original handles and image.
+  $warmItem = ConvertFrom-Json -InputObject '{"pid":0,"role":"holder"}'
+  $warm = [Diagnostics.Process]::GetProcessById($PID + $warmItem.pid)
+  try {
+    [void]$warm.SafeHandle
+    [void]$warm.MainModule.FileName
+    [void]$warm.StartTime.ToUniversalTime().Ticks
+  } finally { $warm.Dispose() }
   [Console]::Out.WriteLine('observer-ready')
   $items = ConvertFrom-Json -InputObject ([Console]::In.ReadLine())
   if ($items.Count -lt 1 -or $items.Count -gt 3) { throw 'Unexpected process count' }
