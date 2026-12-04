@@ -1,5 +1,7 @@
 //! Frozen stream-v2 clipboard text envelopes, not OS-resource authority.
+pub mod image;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", deny_unknown_fields, rename_all = "kebab-case")]
@@ -16,6 +18,14 @@ pub enum TextOperation {
         text: String,
     },
 }
+impl Drop for TextOperation {
+    fn drop(&mut self) {
+        match self {
+            Self::Receive { text } | Self::VerifySend { text } => text.zeroize(),
+            Self::Send { .. } => (),
+        }
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +39,11 @@ pub(crate) struct TextMessage {
     pub seq: u64,
     kind: String,
     pub text: String,
+}
+impl Drop for TextMessage {
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
 }
 impl TextMessage {
     pub(crate) fn parse(raw: &str) -> Result<Self, &'static str> {

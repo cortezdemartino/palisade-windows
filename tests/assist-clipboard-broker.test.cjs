@@ -56,3 +56,47 @@ test('helper role uses the opposite direction and capability loss clears staged 
   receive.abort();assert.equal(broker.pending,null);await assert.rejects(broker.userCopyIncoming());
   assert.equal(reads.includes('write'),false);await broker.userSend();send.abort();await assert.rejects(broker.userSend());broker.close();
 });
+
+test('event observation throttles sends, suppresses echo, and ignores callbacks from a prior sync epoch', async () => {
+  const stop = new AbortController(), receive = new AbortController(), callbacks = [], sent = [];
+  let now = 0, value = 'A', detached = 0;
+  const broker = new ClipboardBroker({ signal: stop.signal, receiveSignal: receive.signal,
+    clipboard: { readText: () => value, writeText: text => { value = text; },
+      observe: changed => { callbacks.push(changed); return () => { detached++; }; } },
+    authorize: async () => true, send: async text => sent.push(text), clock: () => now,
+    syncAgreement: () => true });
+  await broker.setMode('both');
+  await broker.syncOnce();
+  await broker.receive('A');
+  assert.equal(broker.pending, null);
+  value = 'B'; now = 999; await broker.syncOnce(); assert.deepEqual(sent, ['A']);
+  now = 1000; await broker.syncOnce(); assert.deepEqual(sent, ['A', 'B']);
+  await broker.receive('C');
+  now = 2000; await broker.syncOnce(); assert.deepEqual(sent, ['A', 'B']);
+  receive.abort();
+  assert.equal(broker.mode, 'send');
+  value = 'D'; callbacks[0]();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(sent, ['A', 'B']);
+  await broker.syncOnce(); assert.deepEqual(sent, ['A', 'B', 'D']);
+  stop.abort(); callbacks.at(-1)();
+  assert.equal(detached, 2);
+  assert.equal(broker.mode, 'off');
+});
+
+test('discard while Copy authorization is pending prevents even an authorized late write', async () => {
+  const t = setup();
+  t.grants.add('clipboard_to_host');
+  await t.broker.receive('pending text');
+  let resume;
+  let checks = 0;
+  t.broker.authorize = () => ++checks === 2 ? new Promise(resolve => { resume = resolve; }) : true;
+  const copy = t.broker.userCopyIncoming();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checks, 2);
+  t.broker.discardIncoming();
+  resume(true);
+  await copy;
+  assert.deepEqual(t.events, []);
+  t.broker.close();
+});

@@ -390,13 +390,18 @@ pub(crate) fn confirm_clipboard(
         action
     );
     Ok(unsafe {
-        show(
+        show_labeled(
             &context,
             &text,
             if incoming.is_some() {
                 "Copy to clipboard"
             } else {
                 "Send clipboard text"
+            },
+            if incoming.is_some() {
+                "Discard"
+            } else {
+                "Cancel"
             },
         )
     })
@@ -461,7 +466,7 @@ pub(crate) fn confirm_capture(
     let text = format!(
         "Share this selected source in Palisade?\r\n\r\n{description}\r\n\r\nYou can stop sharing at any time. This does not authorize remote control, clipboard or files."
     );
-    Ok(unsafe { show_with_owner(&context, &text, "Share this source", owner) })
+    Ok(unsafe { show_with_owner(&context, &text, "Share this source", "Deny", owner) })
 }
 pub(crate) fn confirm_enrollment(
     text: &str,
@@ -493,6 +498,9 @@ pub(crate) fn confirm_issuer(text: &str, cancel: Arc<AtomicBool>) -> Result<bool
     Ok(unsafe { show(&context, text, "I compared the key") })
 }
 unsafe fn show(context: &Context, text: &str, allow_label: &str) -> bool {
+    unsafe { show_labeled(context, text, allow_label, "Deny") }
+}
+unsafe fn show_labeled(context: &Context, text: &str, allow_label: &str, deny_label: &str) -> bool {
     // The same kernel-object lifetime excludes every Palisade input executor,
     // including retained cleanup holders. Busy input must be terminally stopped
     // and settled first. The Allow subclass separately refuses queued injected
@@ -500,12 +508,13 @@ unsafe fn show(context: &Context, text: &str, allow_label: &str) -> bool {
     let Ok(_input_exclusion) = super::input_owner::InputOwner::acquire() else {
         return false;
     };
-    unsafe { show_with_owner(context, text, allow_label, &_input_exclusion) }
+    unsafe { show_with_owner(context, text, allow_label, deny_label, &_input_exclusion) }
 }
 unsafe fn show_with_owner(
     context: &Context,
     text: &str,
     allow_label: &str,
+    deny_label: &str,
     _owner: &super::input_owner::InputOwner,
 ) -> bool {
     if super::input::ordinary_desktop().is_err() {
@@ -570,10 +579,11 @@ unsafe fn show_with_owner(
             module,
             ptr::null(),
         );
+        let deny_label = wide(deny_label);
         let deny = CreateWindowExW(
             0,
             w!("BUTTON"),
-            w!("Deny"),
+            deny_label.as_ptr(),
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
             470,
             260,

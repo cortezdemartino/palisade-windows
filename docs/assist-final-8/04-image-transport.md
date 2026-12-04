@@ -1,0 +1,5 @@
+# Image transport components
+
+The native image offer parser preserves the frozen Profile 2 schema and exact PNG metadata fields. Outbound staging constructs metadata from canonical encoded bytes. It requires the matching accepted transfer before emitting big-endian indexed chunks up to 64 KiB. Inbound staging consumes one accepted ordered stream, rejects duplicates, gaps and overflow, verifies length and SHA-256, and performs actual decode and re-encoding. A failed frame consumes staging, and dropping staging wipes its owned bytes. A session-owned closure must revalidate the grant and exact peer for each operation. The core does not authenticate a service or transport itself.
+
+Live routing remains open. The private native live protocol has a 65,536-byte frame cap, so a maximum-size DTLS chunk cannot be wrapped in a single JSON/base64 RPC. Retain the existing DTLS clipboard lane and use bounded native fragments or an owned binary span internally. No unrelated file or hosted-page API is needed. Native offer approval, reply correlation, transfer receipt, Copy/Save/Discard, progress and live cancellation must land before capability advertisement.

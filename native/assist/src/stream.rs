@@ -1310,12 +1310,12 @@ impl SessionGate {
         let message = crate::resource::TextMessage::parse(raw)?;
         if self.outgoing_sequences.get(&message.grant) != Some(&message.seq)
             || cancel.load(Ordering::SeqCst)
-            || peer_cancel.load(Ordering::SeqCst)
+            || !self.current_resource_peer(&peer_cancel)
         {
             return Err("revoked");
         }
         self.outgoing_text.insert(
-            message.grant,
+            message.grant.clone(),
             OutgoingText {
                 sequence: message.seq,
                 digest: Sha256::digest(raw.as_bytes()).into(),
@@ -1342,14 +1342,35 @@ impl SessionGate {
         if pending.sequence != message.seq
             || pending.digest != digest
             || pending.cancel.load(Ordering::SeqCst)
-            || pending.peer_cancel.load(Ordering::SeqCst)
+            || !self.current_resource_peer(&pending.peer_cancel)
         {
             return Err("revoked");
         }
         self.outgoing_text.remove(&message.grant);
         Ok(())
     }
-    pub(crate) fn receive_text_sequence(
+    fn current_resource_peer(&self, peer: &Arc<AtomicBool>) -> bool {
+        self.resource_peer_verified
+            && !peer.load(Ordering::SeqCst)
+            && self
+                .resource_peer_cancelled
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, peer))
+    }
+
+    pub(crate) fn receive_clipboard_sequence(
+        &mut self,
+        (session, grant, generation, sequence): (&str, &str, u64, u64),
+        peer: &Arc<AtomicBool>,
+        (now, instant): (u64, Instant),
+    ) -> Result<(), &'static str> {
+        if session != self.binding.session || !self.current_resource_peer(peer) {
+            return Err("binding-mismatch");
+        }
+        self.receive_text_sequence(grant, generation, sequence, now, instant)
+    }
+
+    fn receive_text_sequence(
         &mut self,
         id: &str,
         generation: u64,
@@ -2100,6 +2121,39 @@ mod request_tests {
         assert!(
             gate.resource_peer_grant_matching(&permit, true, now, t, carries_clipboard)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn clipboard_sequences_refuse_foreign_peer_before_consuming_sequence() {
+        let (mut gate, clipboard, _, now, t) = resource_gate();
+        let grant = &clipboard.grant;
+        let current = Arc::new(AtomicBool::new(false));
+        let foreign = Arc::new(AtomicBool::new(false));
+        let permit = gate
+            .prepare_resource_peer(&grant.grant_id, now, t, current.clone())
+            .unwrap();
+        gate.admit_resource_peer(&permit, &grant.helper_transport, now, t)
+            .unwrap();
+        let scope = (
+            grant.session.as_str(),
+            grant.grant_id.as_str(),
+            grant.generation,
+            1,
+        );
+        assert_eq!(
+            gate.receive_clipboard_sequence(scope, &foreign, (now, t)),
+            Err("binding-mismatch")
+        );
+        assert!(
+            gate.receive_clipboard_sequence(scope, &current, (now, t))
+                .is_ok()
+        );
+        current.store(true, Ordering::SeqCst);
+        let next = (scope.0, scope.1, scope.2, 2);
+        assert_eq!(
+            gate.receive_clipboard_sequence(next, &current, (now, t)),
+            Err("binding-mismatch")
         );
     }
 

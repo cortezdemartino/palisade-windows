@@ -202,9 +202,10 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
             scope.emitResource?.({ event: 'resource.status', session: request.session, transfer: result.transfer,
               kind: 'text', direction: 'to-host', state: 'complete', bytes: result.bytes, total: result.bytes, reason: null });
           } catch (error) {
-            if (['consent-denied', 'grant-invalid', 'busy', 'cancelled'].includes(error.code)) {
+            if (['consent-denied', 'grant-invalid', 'invalid-message', 'busy', 'cancelled'].includes(error.code)) {
               report(error.code === 'consent-denied' ? 'Clipboard text was discarded' : 'Clipboard operation could not be confirmed'); return;
             }
+            report('Clipboard transport failed');
             throw error;
           }
         },
@@ -331,7 +332,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           scope.emit({ event: 'resource.status', session: request.session, transfer: result.transfer,
             kind: 'text', direction: 'to-guest', state: 'complete', bytes: result.bytes, total: result.bytes, reason: null,
             ...(request.v >= 2 ? { resumable: false } : {}) });
-          report('Clipboard text sent'); return { transfer: result.transfer };
+          report('Clipboard text queued on the secure channel'); return { transfer: result.transfer };
         } catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }
       }
       if (extensionRequest) return await channel.extension(request, scope.generation);

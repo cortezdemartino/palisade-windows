@@ -1,0 +1,7 @@
+# PNG codec and Windows adapter
+
+The native codec pins `png` 0.18.1. It checks a single complete PNG container, dimensions and checked decoded length before allocating output. It verifies codec checksums, decodes frame pixels, checks declared dimensions, rejects animation, and emits an eight-bit still PNG without original text/ICC metadata. Limits are 16 MiB encoded, 16,384 per side, 33,554,432 pixels, a 128 MiB pixel buffer and a 32 MiB decoder allocation budget. Encoded input and output can coexist. The library budget and caller-owned caps are separate from process-level isolation. This codec runs in process.
+
+The native Windows adapter supports the registered PNG format using the same scoped clipboard owner, open, lock, allocation and cleanup guards as text. Windows consumes an owned movable global handle only after successful `SetClipboardData`. Failed allocations remain local and are wiped on cleanup. Clipboard payload is copied out before decoding. DIB, DIBV5 and CF_BITMAP are distinct formats. Windows does not document converting those into registered PNG. This increment refuses DIB-only sources. Supporting them requires a reviewed conversion path. [Microsoft clipboard formats](https://learn.microsoft.com/en-us/windows/win32/dataxchg/clipboard-formats) · [PNG decoder](https://docs.rs/png/0.18.1/png/struct.Decoder.html)
+
+Adapter tests refuse personal OS access. Actual ownership, interoperability with producer apps and Copy Image remain device qualification work.

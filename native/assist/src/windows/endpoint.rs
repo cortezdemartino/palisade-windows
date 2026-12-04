@@ -1212,11 +1212,13 @@ fn map_runtime_error(error: &'static str) -> Error {
     match error {
         "revoked" | "expired" => Error::Stopped,
         "controller-busy"
+        | "clipboard-busy"
         | "consent-unavailable"
         | "operation-pending"
         | "consent-pending"
         | "cleanup-pending" => Error::Busy,
         "consent-denied" => Error::ConsentDenied,
+        "invalid-clipboard-text" | "clipboard-size-invalid" => Error::InvalidMessage,
         "endpoint-disabled"
         | "native-input-disabled"
         | "native-resources-disabled"

@@ -1179,15 +1179,10 @@ impl StreamRuntime {
         let (original, peer_cancel) = peer.resource_authority(attempt, id, capability, false)?;
         if let Some(message) = &incoming {
             with_live_gate(&self.gate, &self.stop, |gate| {
-                if message.session != gate.binding().session {
-                    return Err("binding-mismatch");
-                }
-                gate.receive_text_sequence(
-                    id,
-                    message.generation,
-                    message.seq,
-                    lease::now()?,
-                    Instant::now(),
+                gate.receive_clipboard_sequence(
+                    (&message.session, id, message.generation, message.seq),
+                    &peer_cancel,
+                    (lease::now()?, Instant::now()),
                 )
             })?;
         }

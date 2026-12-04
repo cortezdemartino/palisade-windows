@@ -1,21 +1,26 @@
-//! Native plain-text clipboard boundary. Only the session/resource owner calls
+//! Native text and registered PNG clipboard boundary. The resource owner calls
 //! these functions after protected local consent; no clipboard primitive is
 //! exposed to a renderer or accepted as remote authorization.
 use super::{input::ordinary_desktop, input_owner::InputOwner};
 use std::{mem::size_of, ptr};
 use windows_sys::{
     Win32::{
-        Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, SetLastError},
+        Foundation::{GetLastError, GlobalFree, HGLOBAL, HWND, SetLastError, WAIT_FAILED},
         System::{
             DataExchange::{
-                CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable,
-                OpenClipboard, SetClipboardData,
+                AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
+                IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+                RemoveClipboardFormatListener, SetClipboardData,
             },
             Memory::{
                 GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
             },
         },
-        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, HWND_MESSAGE},
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG,
+            MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+            WM_CLIPBOARDUPDATE, WM_QUIT,
+        },
     },
     core::w,
 };
@@ -131,12 +136,21 @@ struct OpenedClipboard {
     opened: bool,
 }
 impl OpenedClipboard {
-    fn open(owner: &ClipboardWindow) -> Result<Self, &'static str> {
-        // SAFETY: owner stays alive until after this guard closes the clipboard.
-        if unsafe { OpenClipboard(owner.0) } == 0 {
-            return Err("clipboard-busy");
+    fn open(
+        owner: &ClipboardWindow,
+        authorize: &impl Fn() -> Result<(), &'static str>,
+    ) -> Result<Self, &'static str> {
+        for attempt in 0..3 {
+            authorize_operation(authorize)?;
+            // SAFETY: the owner stays alive until this guard closes the clipboard.
+            if unsafe { OpenClipboard(owner.0) } != 0 {
+                return Ok(Self { opened: true });
+            }
+            if attempt < 2 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
         }
-        Ok(Self { opened: true })
+        Err("clipboard-busy")
     }
     fn close(mut self) -> Result<(), &'static str> {
         // SAFETY: paired with this guard's successful same-thread open. A
@@ -205,9 +219,9 @@ struct OwnedGlobal {
     bytes: usize,
 }
 impl OwnedGlobal {
-    fn allocate(bytes: usize) -> Result<Self, &'static str> {
-        if !(size_of::<u16>()..=MAX_MEMORY).contains(&bytes) {
-            return Err("invalid-clipboard-text");
+    fn allocate(bytes: usize, limit: usize) -> Result<Self, &'static str> {
+        if !(1..=limit).contains(&bytes) {
+            return Err("clipboard-size-invalid");
         }
         // SAFETY: bounded allocation with the flags required by SetClipboardData.
         let handle = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes) };
@@ -270,48 +284,69 @@ impl Drop for OwnedGlobal {
 pub(crate) fn read_text(
     authorize: impl Fn() -> Result<(), &'static str>,
 ) -> Result<Zeroizing<String>, &'static str> {
+    let bytes = read_format(UNICODE_TEXT, MAX_MEMORY, &authorize)?;
+    if bytes.len() % size_of::<u16>() != 0 {
+        return Err("invalid-clipboard-text");
+    }
+    let units = Zeroizing::new(
+        bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_ne_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>(),
+    );
+    let text = decode_text(&units)?;
     authorize_operation(&authorize)?;
+    Ok(text)
+}
+
+fn read_format(
+    format: u32,
+    limit: usize,
+    authorize: &impl Fn() -> Result<(), &'static str>,
+) -> Result<Zeroizing<Vec<u8>>, &'static str> {
+    authorize_operation(authorize)?;
     let _input_exclusion = InputOwner::acquire()?;
-    authorize_operation(&authorize)?;
+    authorize_operation(authorize)?;
     let owner = ClipboardWindow::create()?;
-    let clipboard = match OpenedClipboard::open(&owner) {
+    let clipboard = match OpenedClipboard::open(&owner, authorize) {
         Ok(clipboard) => clipboard,
         Err(error) => return finalize_action(Err(error), [owner.close()]),
     };
     let copied = (|| {
-        authorize_operation(&authorize)?;
-        if unsafe { IsClipboardFormatAvailable(UNICODE_TEXT) } == 0 {
-            return Err("clipboard-text-unavailable");
+        authorize_operation(authorize)?;
+        if unsafe { IsClipboardFormatAvailable(format) } == 0 {
+            return Err("clipboard-format-unavailable");
         }
         // GetClipboardData may wait for another application's delayed rendering.
         // Retain the resource worker through this OS call; cancellation is checked
         // before inspecting bytes and before returning any copied text.
-        let handle = unsafe { GetClipboardData(UNICODE_TEXT) };
+        let handle = unsafe { GetClipboardData(format) };
         if handle.is_null() {
-            return Err("clipboard-text-unavailable");
+            return Err("clipboard-format-unavailable");
         }
-        authorize_operation(&authorize)?;
+        authorize_operation(authorize)?;
         let size = unsafe { GlobalSize(handle) };
-        if !(size_of::<u16>()..=MAX_MEMORY).contains(&size) || size % size_of::<u16>() != 0 {
-            return Err("invalid-clipboard-text");
+        if !(1..=limit).contains(&size) {
+            return Err("clipboard-size-invalid");
         }
         let memory = LockedGlobal::lock(handle)?;
         let copied = (|| {
             if unsafe { GlobalSize(handle) } != size {
-                return Err("invalid-clipboard-text");
+                return Err("clipboard-size-invalid");
             }
             // SAFETY: clipboard is open; HGLOBAL is locked, aligned and bounded.
             // Copy before unlocking; never free the system's clipboard object.
-            Ok(Zeroizing::new(unsafe {
-                std::slice::from_raw_parts(memory.pointer, size / size_of::<u16>()).to_vec()
-            }))
+            let mut bytes = Zeroizing::new(Vec::new());
+            bytes
+                .try_reserve_exact(size)
+                .map_err(|_| "clipboard-memory-unavailable")?;
+            let source = unsafe { std::slice::from_raw_parts(memory.pointer.cast::<u8>(), size) };
+            bytes.extend_from_slice(source);
+            Ok(bytes)
         })();
         finalize_action(copied, [memory.unlock()])
     })();
-    let copied = finalize_action(copied, [clipboard.close(), owner.close()])?;
-    let text = decode_text(&copied)?;
-    authorize_operation(&authorize)?;
-    Ok(text)
+    finalize_action(copied, [clipboard.close(), owner.close()])
 }
 
 /// Replaces clipboard text only after the exact native Copy action. Other
@@ -323,29 +358,47 @@ pub(crate) fn write_text(
 ) -> Result<(), &'static str> {
     authorize_operation(&authorize)?;
     let units = encode_text(text)?;
+    let bytes = Zeroizing::new(
+        units
+            .iter()
+            .flat_map(|unit| unit.to_ne_bytes())
+            .collect::<Vec<_>>(),
+    );
+    write_format(UNICODE_TEXT, &bytes, MAX_MEMORY, &authorize)
+}
+
+fn write_format(
+    format: u32,
+    bytes: &[u8],
+    limit: usize,
+    authorize: &impl Fn() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    authorize_operation(authorize)?;
     let _input_exclusion = InputOwner::acquire()?;
-    authorize_operation(&authorize)?;
-    let mut allocation = OwnedGlobal::allocate(units.len() * size_of::<u16>())?;
+    authorize_operation(authorize)?;
+    let mut allocation = OwnedGlobal::allocate(bytes.len(), limit)?;
     let written = (|| {
         let memory = LockedGlobal::lock(allocation.handle)?;
         // SAFETY: the source length sized this uniquely owned, locked allocation;
         // both pointers are valid, bounded and nonoverlapping.
-        unsafe { ptr::copy_nonoverlapping(units.as_ptr(), memory.pointer, units.len()) };
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), memory.pointer.cast::<u8>(), bytes.len())
+        };
         memory.unlock()?;
         let owner = ClipboardWindow::create()?;
-        let clipboard = match OpenedClipboard::open(&owner) {
+        let clipboard = match OpenedClipboard::open(&owner, authorize) {
             Ok(clipboard) => clipboard,
             Err(error) => return finalize_action(Err(error), [owner.close()]),
         };
         let written = (|| {
-            authorize_operation(&authorize)?;
+            authorize_operation(authorize)?;
             if unsafe { EmptyClipboard() } == 0 {
                 return Err("clipboard-write-failed");
             }
-            authorize_operation(&authorize)?;
+            authorize_operation(authorize)?;
             // A synchronous OS call already entered cannot be retracted.
             // Cancellation prevents subsequent admission, not a fictional rollback.
-            if unsafe { SetClipboardData(UNICODE_TEXT, allocation.handle) }.is_null() {
+            if unsafe { SetClipboardData(format, allocation.handle) }.is_null() {
                 return Err("clipboard-write-failed");
             }
             allocation.transferred();
@@ -354,13 +407,138 @@ pub(crate) fn write_text(
         finalize_action(written, [clipboard.close(), owner.close()])
     })();
     finalize_action(written, [allocation.close()])?;
-    authorize_operation(&authorize)?;
+    authorize_operation(authorize)?;
     Ok(())
+}
+
+fn png_format() -> Result<u32, &'static str> {
+    let format = unsafe { RegisterClipboardFormatW(w!("PNG")) };
+    if format == 0 {
+        Err("clipboard-format-unavailable")
+    } else {
+        Ok(format)
+    }
+}
+
+/// Local, post-consent adapter for the Windows registered PNG format. Decode
+/// only after releasing the clipboard lock and never accept a raw DIB as PNG.
+pub fn read_png(
+    authorize: impl Fn() -> Result<(), &'static str>,
+) -> Result<crate::resource::image::CanonicalPng, &'static str> {
+    authorize_operation(&authorize)?;
+    let bytes = read_format(
+        png_format()?,
+        crate::resource::image::MAX_ENCODED,
+        &authorize,
+    )?;
+    authorize_operation(&authorize)?;
+    let image = crate::resource::image::canonicalize_clipboard_storage(&bytes)?;
+    authorize_operation(&authorize)?;
+    Ok(image)
+}
+
+/// The value must have passed the bounded native codec. Authorization is
+/// checked again immediately before copying on an ordinary desktop.
+pub fn write_png(
+    image: &crate::resource::image::CanonicalPng,
+    authorize: impl Fn() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    authorize_operation(&authorize)?;
+    write_format(
+        png_format()?,
+        image.bytes(),
+        crate::resource::image::MAX_ENCODED,
+        &authorize,
+    )
+}
+
+/// Runs on a dedicated native resource thread. The adapter emits one coalesced
+/// notification per queue batch with no clipboard content. The session owner
+/// supplies live directional sync authorization and must retain/join the worker.
+pub fn observe_changes(
+    authorize: impl Fn() -> Result<(), &'static str>,
+    mut changed: impl FnMut() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    authorize_operation(&authorize)?;
+    let owner = ClipboardWindow::create()?;
+    if unsafe { AddClipboardFormatListener(owner.0) } == 0 {
+        return finalize_action(Err("clipboard-listener-unavailable"), [owner.close()]);
+    }
+    let listener = ClipboardListener(owner.0);
+    let observed = (|| {
+        loop {
+            authorize_operation(&authorize)?;
+            // Wake on messages. The short timeout only checks cancellation and
+            // the desktop state. It does not poll or open the clipboard.
+            if unsafe {
+                MsgWaitForMultipleObjectsEx(0, ptr::null(), 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+            } == WAIT_FAILED
+            {
+                return Err("clipboard-listener-failed");
+            }
+            let mut updated = false;
+            for _ in 0..64 {
+                let mut message = MSG::default();
+                if unsafe { PeekMessageW(&mut message, ptr::null_mut(), 0, 0, PM_REMOVE) } == 0 {
+                    break;
+                }
+                if message.message == WM_QUIT {
+                    return Ok(());
+                }
+                if message.hwnd == owner.0 && message.message == WM_CLIPBOARDUPDATE {
+                    updated = true;
+                } else {
+                    unsafe { DispatchMessageW(&message) };
+                }
+            }
+            if updated {
+                authorize_operation(&authorize)?;
+                changed()?;
+            }
+        }
+    })();
+    finalize_action(observed, [listener.close(), owner.close()])
+}
+
+struct ClipboardListener(HWND);
+impl ClipboardListener {
+    fn close(mut self) -> Result<(), &'static str> {
+        if unsafe { RemoveClipboardFormatListener(self.0) } == 0 {
+            return Err("clipboard-listener-cleanup-failed");
+        }
+        self.0 = ptr::null_mut();
+        Ok(())
+    }
+}
+impl Drop for ClipboardListener {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { RemoveClipboardFormatListener(self.0) };
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn png_and_sync_adapters_refuse_os_access_in_tests() {
+        assert_eq!(
+            read_png(|| Err("no-direction-grant")).err(),
+            Some("no-direction-grant")
+        );
+        let expected = if cfg!(feature = "native-resources") {
+            "clipboard-test-os-disabled"
+        } else {
+            "native-resources-disabled"
+        };
+        assert_eq!(read_png(|| Ok(())).err(), Some(expected));
+        assert_eq!(
+            observe_changes(|| Ok(()), || panic!("must not register an OS listener")),
+            Err(expected)
+        );
+    }
 
     #[test]
     fn independent_cleanup_attempts_all_run_and_cleanup_failure_has_priority() {
