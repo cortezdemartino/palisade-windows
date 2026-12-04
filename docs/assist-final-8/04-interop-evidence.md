@@ -18,4 +18,4 @@ The exact Web helper was reviewed read-only. Automated results are component evi
 
 Use approved disposable Windows devices, accounts, isolated issuer and media/DTLS infrastructure under Windows #5. Keep Firefox permission limitations explicit.
 
-Local engineering checks for this increment passed 317 JavaScript checks and 252 native all-feature library tests. Strict all-targets/all-features Clippy and Rust formatting also passed. Follow the exact candidate commit checks for package and CI evidence.
+Local engineering checks for this increment passed 318 JavaScript checks and 252 native all-feature library tests. Strict all-targets/all-features Clippy and Rust formatting also passed. Follow the exact candidate commit checks for package and CI evidence.

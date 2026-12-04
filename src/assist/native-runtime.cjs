@@ -467,11 +467,13 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           if (request.state === 'off') {
             const sync = endSync(entry, request.grantId);
             await channel.extension(request, scope.generation);
-            if (sync?.capability === 'clipboard_to_guest') {
-              const off = await native('sync-off-packet');
-              if (off.packet) await entry.peer.sendResource('clipboard', off.packet, { signal: scope.signal });
-            }
             if (sync?.capability) publish(sync.capability, 'off', 'local-stop');
+            if (sync?.capability === 'clipboard_to_guest') {
+              try {
+                const off = await native('sync-off-packet');
+                if (off.packet) await entry.peer.sendResource('clipboard', off.packet, { signal: scope.signal });
+              } catch { report('Clipboard sync stopped locally. Helper notification was unavailable.'); }
+            }
             return {};
           }
           entry.sync ??= new Map();
@@ -524,7 +526,17 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           entry.imageOutgoing = result.transfer;
           entry.outgoingImageCancel = new AbortController();
           entry.outgoingImageProgress = { transfer: result.transfer, direction: 'to-guest', bytes: 0, total: JSON.parse(result.packet).size };
-          await entry.peer.sendResource('clipboard', result.packet, { signal: scope.signal });
+          try {
+            await entry.peer.sendResource('clipboard', result.packet, { signal: scope.signal });
+          } catch (error) {
+            entry.outgoingImageCancel?.abort();
+            entry.outgoingImageCancel = null;
+            entry.imageOutgoing = null;
+            entry.outgoingImageProgress = null;
+            await channel.resourceText(request.session, entry.attempt,
+              { action: 'image-local-cancel', text: result.transfer }, scope.generation).catch(() => {});
+            throw error;
+          }
           imageStatus(scope.emit, request.session, entry.outgoingImageProgress, 'offered');
           report('Clipboard image offered'); return { transfer: result.transfer };
         } catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }

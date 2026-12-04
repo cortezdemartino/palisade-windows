@@ -127,6 +127,24 @@ test('sync announces on and off through one-use native sends and reports its dir
   await h.runtime.stopAll();
 });
 
+test('sync off reports local completion even when the peer notice cannot be built', async () => {
+  const h = await textRuntime({ clipboardSync: true });
+  h.text(async (_session, _attempt, op) => {
+    if (op.action === 'sync-on') return { capability: 'clipboard_to_guest' };
+    if (op.action === 'sync-off-packet') throw new NativeBridgeError('revoked');
+    return {};
+  });
+  const scope = h.scope(), events = [];
+  scope.emit = event => { events.push(event); return true; };
+  const request = { ...textRequest, op: 'resource.sync', state: 'on' };
+  await h.runtime.dispatch(request, scope);
+  await h.runtime.dispatch({ ...request, state: 'off' }, scope);
+  assert.deepEqual(events.map(event => event.state), ['on', 'off']);
+  assert.ok(h.order.includes('off'));
+  assert.match(h.statuses.at(-1), /stopped locally/);
+  await h.runtime.stopAll();
+});
+
 test('clipboard image receive keeps wire framing on the owned channel and splits native IPC fragments', async () => {
   const h = await textRuntime({ clipboardImageReceive: true });
   h.text(async (_session, _attempt, operation) => {
