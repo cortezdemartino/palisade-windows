@@ -1,5 +1,8 @@
 # Windows Assist threat model
 
+The [Phase 01 cooperative-input security review packet](assist-final-8/01-security-review-packet.md)
+extends this model with delivery-boundary threats and candidate acceptance tests.
+
 The new physical observer is dormant and never supplies consent or injects input.
 It combines low-level provisional holds with raw per-device holds and unresolved
 transition journals; either source alone cannot clear ownership. Stale/lost stamps,
