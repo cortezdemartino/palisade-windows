@@ -1393,7 +1393,17 @@ impl SessionGate {
         now: u64,
         instant: Instant,
     ) -> Result<u64, &'static str> {
-        self.authorize(id, "clipboard_to_guest", now, instant)?;
+        self.next_clipboard_sequence(id, "clipboard_to_guest", now, instant)
+    }
+
+    pub(crate) fn next_clipboard_sequence(
+        &mut self,
+        id: &str,
+        direction: &str,
+        now: u64,
+        instant: Instant,
+    ) -> Result<u64, &'static str> {
+        self.authorize(id, direction, now, instant)?;
         let next = self
             .outgoing_sequences
             .get(id)

@@ -5,6 +5,7 @@ const { openLiveChannel } = require('./live-channel.cjs');
 const { NativeBridgeError } = require('./native-protocol.cjs');
 const { ExtBridgeError, EXT_ERRORS } = require('./native-extension.cjs');
 const { randomBytes } = require('node:crypto');
+const { Buffer } = require('node:buffer');
 const { performance } = require('node:perf_hooks');
 const { setTimeout: pause } = require('node:timers/promises');
 const launches = new WeakSet();
@@ -189,13 +190,49 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         entry.controlReported = true; report('Remote control active');
       };
       const { createOwnedInputPeer } = require('./remote-input-peer.cjs');
+      const imageOperation = async (action, text) => {
+        current();
+        const result = await channel.resourceText(request.session, entry.attempt, { action, text }, scope.generation, scope.signal);
+        current();
+        if (result.packet) await entry.peer.sendResource('clipboard', result.packet, { signal: scope.signal });
+      };
       const peer = await createOwnedInputPeer({ enabled: true, session: request.session,
         helperTransport: prepared.helperTransport, inputProfile: prepared.profile, signal: scope.signal,
         iceConfiguration,
         resourceChannels: prepared.resourceChannels ?? [],
         onResource: async (lane, text) => {
           current();
-          if (lane !== 'clipboard' || typeof text !== 'string') throw new NativeBridgeError('transport-mismatch');
+          if (lane !== 'clipboard') throw new NativeBridgeError('transport-mismatch');
+          if (typeof text !== 'string') {
+            if (captureOptions?.clipboardImageReceive !== true || !entry.imageIncoming) return;
+            const frame = Buffer.from(text.buffer, text.byteOffset, text.byteLength);
+            if (frame.length < 5 || frame.length > 65540) throw new NativeBridgeError('invalid-message');
+            const index = frame.readUInt32BE(0), payload = frame.subarray(4);
+            try {
+              for (let offset = 0; offset < payload.length; offset += 32768) {
+                const end = Math.min(offset + 32768, payload.length);
+                await imageOperation('image-chunk', JSON.stringify({ index, offset,
+                  last: end === payload.length, data: payload.subarray(offset, end).toString('base64') }));
+              }
+            } catch {
+              entry.imageIncoming = false; report('Clipboard image transfer stopped');
+            }
+            return;
+          }
+          let kind;
+          try { kind = JSON.parse(text)?.kind; } catch {}
+          if (kind === 'clipboard-image' || kind === 'file-complete' || kind === 'file-cancel') {
+            if (captureOptions?.clipboardImageReceive !== true) return;
+            const action = { 'clipboard-image': 'image-offer', 'file-complete': 'image-finish', 'file-cancel': 'image-cancel' }[kind];
+            if (Boolean(entry.imageIncoming) === (kind === 'clipboard-image')) return;
+            try {
+              await imageOperation(action, text);
+              entry.imageIncoming = kind === 'clipboard-image';
+            } catch {
+              entry.imageIncoming = false; report('Clipboard image transfer stopped');
+            }
+            return;
+          }
           try {
             const result = await channel.resourceText(request.session, entry.attempt, { action: 'receive', text }, scope.generation, scope.signal);
             current(); report('Clipboard text copied');

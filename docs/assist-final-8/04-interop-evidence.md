@@ -5,7 +5,7 @@ The exact Web helper was reviewed read-only. Automated results are component evi
 | Cases | Scope | Current evidence |
 | --- | --- | --- |
 | CLIP-01, CLIP-02, CLIP-03 | Bidirectional text and local Copy | Existing qualification path, synthetic transport and consent guards. Real Windows/Web Not Verified. |
-| CLIP-04, CLIP-05 | Bidirectional PNG | Codec, registered-format adapter and indexed staging implemented. Live routing and native image UI Blocked. |
+| CLIP-04, CLIP-05 | Bidirectional PNG | Codec, adapter and staging implemented. The receive path has a trusted-main opt-in and synthetic routing coverage. Outbound routing and real Windows/Web acceptance remain open. |
 | CLIP-06, CLIP-07 | Decode/integrity and invalid-image refusal | Synthetic codec and staging tests. Real cross-client Not Verified. |
 | CLIP-08, CLIP-09 | Directional authority, revocation | Native gate and fake transport tests. Real peer/lease Not Verified. |
 | CLIP-10, CLIP-11, CLIP-12, CLIP-13, CLIP-14 | Sync consent, auto-apply, echo suppression and termination | Broker behavior component-tested. Live sync orchestration Blocked. |

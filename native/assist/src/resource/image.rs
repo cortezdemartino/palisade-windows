@@ -238,6 +238,10 @@ impl ImageOffer {
             &self.transfer,
         )
     }
+
+    pub fn metadata(&self) -> (u32, u32, usize, &str) {
+        (self.width, self.height, self.size, &self.sha256)
+    }
 }
 
 /// Create only after validating the receiver's acceptance on the exact peer.
@@ -320,6 +324,9 @@ pub struct ImageReceive<A> {
 }
 
 impl<A: Fn() -> Result<(), &'static str>> ImageReceive<A> {
+    pub fn next_index(&self) -> u32 {
+        self.next
+    }
     pub fn accepted(offer: ImageOffer, authorize: A) -> Result<Self, &'static str> {
         authorize()?;
         let mut bytes = Zeroizing::new(Vec::new());
@@ -341,6 +348,19 @@ impl<A: Fn() -> Result<(), &'static str>> ImageReceive<A> {
             .split_first_chunk::<4>()
             .ok_or("invalid-image-chunk")?;
         if u32::from_be_bytes(*index) != self.next
+            || !(1..=MAX_CHUNK).contains(&payload.len())
+            || payload.len() > self.offer.size - self.bytes.len()
+        {
+            return Err("invalid-image-chunk");
+        }
+        self.bytes.extend_from_slice(payload);
+        self.next += 1;
+        Ok(self)
+    }
+
+    pub fn append_payload(mut self, index: u32, payload: &[u8]) -> Result<Self, &'static str> {
+        (self.authorize)()?;
+        if index != self.next
             || !(1..=MAX_CHUNK).contains(&payload.len())
             || payload.len() > self.offer.size - self.bytes.len()
         {

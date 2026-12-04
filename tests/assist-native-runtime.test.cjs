@@ -5,7 +5,7 @@ const fs = require('node:fs'), vm = require('node:vm');
 const { NativeBridgeError } = require('../src/assist/native-protocol.cjs');
 const turn = () => new Promise(resolve => setImmediate(resolve));
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
-function setup({ enabled = true } = {}) {
+function setup({ enabled = true, clipboardImageReceive = false } = {}) {
   const requests = [], selections = [], order = [], peerRequests = [], bootstraps = [];
   let bootstrap = async () => { throw new NativeBridgeError("binding-mismatch"); };
   let ice = async () => ({ iceServers: [], iceTransportPolicy: 'all' });
@@ -61,7 +61,7 @@ function setup({ enabled = true } = {}) {
   vm.runInNewContext(fs.readFileSync(require.resolve('../src/assist/native-runtime.cjs'), 'utf8'), context);
   const screen = { getAllDisplays: () => [{ id: 9, bounds: { x: -1000, y: 0, width: 1000, height: 800 } }],
     dipToScreenRect: (_window, bounds) => ({ x: bounds.x * 2, y: 0, width: 2000, height: 1600 }) };
-  const runtime = context.module.exports.createNativeRuntime({ lifecycle: {}, captureOptions: { screen }, onStatus:value=>statuses.push(value) });
+  const runtime = context.module.exports.createNativeRuntime({ lifecycle: {}, captureOptions: { screen, clipboardImageReceive }, onStatus:value=>statuses.push(value) });
   const scope = () => { const abort = new AbortController(); return { abort, signal: abort.signal, generation: 7, emit: () => true }; };
   return { runtime, requests, selections, order, scope, options: () => options, closed: () => closed,
     bootstrap: value => { bootstrap = value; }, bootstraps,
@@ -73,14 +73,41 @@ function setup({ enabled = true } = {}) {
 }
 const peerOffer = { op: 'peer.offer', session: 'session_fixture_0001', grantId: 'grant_fixture_0001', sdp: 'helper-offer' };
 
-async function textRuntime() {
-  const h=setup();await h.runtime.ready;
+async function textRuntime(options) {
+  const h=setup(options);await h.runtime.ready;
   h.nativePeer(async op=>op.action==='prepare'?{attempt:'T'.repeat(43),helperTransport:'sha-256 '+Array(32).fill('AB').join(':'),
     profile:'resources',resources:true,resourceChannels:['clipboard'],generation:'G'.repeat(43),sourceOperation:'capture_fixture_01'}:
     op.action==='seal'?{transportSignature:'B'.repeat(86)}:['check','observed'].includes(op.action)?{ready:true,inputReady:false,inputAllowed:false}:{});
   await h.runtime.dispatch(peerOffer,h.scope());await h.peerOptions().onObserved(h.peerOptions().helperTransport);return h;
 }
 const textRequest={p:'palisade.assist.native.ext',v:3,op:'resource.send-text',session:peerOffer.session,grantId:peerOffer.grantId};
+
+test('clipboard image receive keeps wire framing on the owned channel and splits native IPC fragments', async () => {
+  const h = await textRuntime({ clipboardImageReceive: true });
+  h.text(async (_session, _attempt, operation) => {
+    if (operation.action === 'image-offer') return { packet: 'native-image-accept' };
+    if (operation.action === 'image-finish') return { packet: 'native-image-receipt' };
+    return {};
+  });
+  const peer = h.peerOptions();
+  const frame = Buffer.alloc(65540);
+  frame.fill(0xab, 4);
+  await peer.onResource('clipboard', frame);
+  assert.equal(h.textCalls.length, 0);
+  await peer.onResource('clipboard', '{"kind":"clipboard-image"}');
+  await peer.onResource('clipboard', frame);
+  await peer.onResource('clipboard', '{"kind":"file-complete"}');
+  const operations = h.textCalls.map((call) => call[2]);
+  assert.deepEqual(operations.map(op => op.action),
+    ['image-offer', 'verify-send', 'image-chunk', 'image-chunk', 'image-finish', 'verify-send']);
+  const first = JSON.parse(operations[2].text), second = JSON.parse(operations[3].text);
+  assert.equal(first.index, 0); assert.equal(first.offset, 0); assert.equal(first.last, false);
+  assert.equal(second.index, 0); assert.equal(second.offset, 32768); assert.equal(second.last, true);
+  assert.deepEqual(Buffer.concat([Buffer.from(first.data, 'base64'), Buffer.from(second.data, 'base64')]), frame.subarray(4));
+  assert.deepEqual(h.outbound.map(value => value.packet), ['native-image-accept', 'native-image-receipt']);
+  assert(!h.statuses.some(value => value.includes(first.data)));
+  await h.runtime.stopAll();
+});
 
 test('late resource lane replaces only its exact native-validated peer', async () => {
   for (const first of ['clipboard', 'file']) {

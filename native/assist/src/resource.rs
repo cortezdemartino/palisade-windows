@@ -6,6 +6,18 @@ use zeroize::Zeroize;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", deny_unknown_fields, rename_all = "kebab-case")]
 pub enum TextOperation {
+    ImageOffer {
+        text: String,
+    },
+    ImageChunk {
+        text: String,
+    },
+    ImageFinish {
+        text: String,
+    },
+    ImageCancel {
+        text: String,
+    },
     #[serde(rename_all = "camelCase")]
     Send {
         version: u8,
@@ -21,7 +33,12 @@ pub enum TextOperation {
 impl Drop for TextOperation {
     fn drop(&mut self) {
         match self {
-            Self::Receive { text } | Self::VerifySend { text } => text.zeroize(),
+            Self::Receive { text }
+            | Self::VerifySend { text }
+            | Self::ImageOffer { text }
+            | Self::ImageChunk { text }
+            | Self::ImageFinish { text }
+            | Self::ImageCancel { text } => text.zeroize(),
             Self::Send { .. } => (),
         }
     }

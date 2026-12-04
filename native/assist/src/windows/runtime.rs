@@ -115,6 +115,7 @@ impl RuntimeRevoker {
         }
     }
 }
+mod clipboard_image;
 pub struct StreamRuntime {
     generation: String,
     peer: Arc<Mutex<Option<OwnedPeer>>>,
@@ -136,6 +137,8 @@ pub struct StreamRuntime {
     expected_track: String,
     worker_binding: InputWorkerBinding,
     executor_stops: Arc<Mutex<Vec<Arc<StopEvent>>>>,
+    image: Option<clipboard_image::Incoming>,
+    image_reply: Option<clipboard_image::Reply>,
 }
 struct OwnedPeer {
     attempt: String,
@@ -785,6 +788,8 @@ impl StreamRuntime {
             lease_cancel,
             cleanup_failed: false,
             expected_track,
+            image: None,
+            image_reply: None,
         })
     }
     pub(crate) fn source_confirmed(&self) -> Result<bool, &'static str> {
@@ -1092,6 +1097,7 @@ impl StreamRuntime {
         Ok(result)
     }
     pub(crate) fn harvest_prompts(&mut self) {
+        self.expire_clipboard_image();
         let mut completed = Vec::new();
         for (id, prompt) in &mut self.prompts {
             let revoked = self
@@ -1146,6 +1152,26 @@ impl StreamRuntime {
         if !cfg!(feature = "native-resources") {
             return Err("native-resources-disabled");
         }
+        use crate::resource::TextOperation::*;
+        match &operation {
+            ImageOffer { text } => return self.offer_clipboard_image(attempt, text, cancel),
+            ImageChunk { text } => return self.chunk_clipboard_image(attempt, text),
+            ImageFinish { text } => return self.finish_clipboard_image(attempt, text, cancel),
+            ImageCancel { text } => return self.cancel_clipboard_image(attempt, text),
+            VerifySend { text }
+                if self
+                    .image_reply
+                    .as_ref()
+                    .is_some_and(|reply| reply.packet == *text) =>
+            {
+                return if cancel.load(Ordering::SeqCst) {
+                    Err("revoked")
+                } else {
+                    self.verify_image_reply(attempt)
+                };
+            }
+            _ => (),
+        }
         let peer = self.peer_handle()?;
         if let crate::resource::TextOperation::VerifySend { text } = &operation {
             if cancel.load(Ordering::SeqCst) {
@@ -1169,7 +1195,7 @@ impl StreamRuntime {
             crate::resource::TextOperation::Receive { .. } => {
                 incoming.as_ref().ok_or("invalid-message")?.grant.as_str()
             }
-            crate::resource::TextOperation::VerifySend { .. } => return Err("invalid-message"),
+            _ => return Err("invalid-message"),
         };
         let capability = if incoming.is_some() {
             "clipboard_to_host"
@@ -1298,6 +1324,8 @@ impl StreamRuntime {
     /// Blocking retained cleanup, never the urgent path. Attempt every owner
     /// even after an earlier failure; repeated stop cannot erase that failure.
     pub fn stop(&mut self) -> Result<(), &'static str> {
+        self.image = None;
+        self.image_reply = None;
         self.revoker().revoke();
         for prompt in self.prompts.values() {
             prompt.cancel();

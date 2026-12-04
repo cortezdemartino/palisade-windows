@@ -342,6 +342,47 @@ pub(crate) fn confirm_file(
     );
     Ok(unsafe { show(&context, &text, "Receive this file") })
 }
+pub(super) fn confirm_incoming_image(
+    grant: &StreamGrant,
+    detail: &str,
+    copy: bool,
+    cancel: Arc<AtomicBool>,
+    session_stop: crate::cancellation::SessionStop,
+) -> Result<bool, &'static str> {
+    if !cfg!(feature = "native-resources") || cfg!(test) {
+        return Err("native-resources-disabled");
+    }
+    if grant.capability != "clipboard_to_host"
+        || !safe_identity(&grant.helper_account)
+        || !safe_identity(&grant.helper_device)
+    {
+        return Err("not-granted");
+    }
+    let context = Context {
+        cancel,
+        session_stop: Some(session_stop),
+        input_stop: None,
+        result: Arc::new(Mutex::new(None)),
+        until: Instant::now() + Duration::from_secs(60),
+        alive: Cell::new(false),
+        approval: Cell::new(ApprovalGesture::default()),
+    };
+    let text = format!(
+        "Helper: {}\r\nDevice: {}\r\nPermission expires: {}\r\n\r\n{detail}",
+        grant.helper_account,
+        grant.helper_device,
+        expiry(grant.expires_at)?
+    );
+    Ok(unsafe {
+        show_labeled(
+            &context,
+            &text,
+            if copy { "Copy image" } else { "Receive image" },
+            "Discard",
+        )
+    })
+}
+
 pub(crate) fn confirm_clipboard(
     grant: &StreamGrant,
     incoming: Option<&str>,

@@ -46,7 +46,8 @@ async function createOwnedInputPeer({ enabled = false, session, helperTransport,
   let document = null, ended = false, offered = false, answer = null, info = null,
     observed = false, verifying = false, checking = false, requestId = 0, queued = 0, releases = 0, tail = Promise.resolve(),
     tokens = 240, releaseTokens = 64, rateAt = performance.now(), candidateCount = 0,
-    inputEnded = inputProfile === 'resources', resourceQueued = 0, resourceTail = Promise.resolve();
+    inputEnded = inputProfile === 'resources', resourceQueued = 0, clipboardBinaryQueued = 0,
+    clipboardBinaryBytes = 0, resourceTail = Promise.resolve();
   const pending = new Map(), remoteCandidates = new Set(), liveness = new Liveness();
   let bootResolve, bootReject, finishedResolve, finishedReject, connectTimer;
   const boot = new Promise((resolve, reject) => { bootResolve = resolve; bootReject = reject; });
@@ -140,14 +141,24 @@ async function createOwnedInputPeer({ enabled = false, session, helperTransport,
         }).catch(() => { void close('input-refused'); }).finally(() => { if (release) releases--; else queued--; });
       } else if (message.type === 'resource') {
         if (!schema(message, ['lane', 'data']) || !observed || !resourceChannels.includes(message.lane) ||
-            !['clipboard', 'file'].includes(message.lane) || ++resourceQueued > 4) throw Error('resource');
+            !['clipboard', 'file'].includes(message.lane)) throw Error('resource');
         const data = message.data;
         if (typeof data === 'string' ? !data || data.length > 16384 || Buffer.byteLength(data) > 65536 :
             !(data instanceof Uint8Array) || data.byteLength < 5 || data.byteLength > 65540) throw Error('resource-frame');
+        const imageFrame = message.lane === 'clipboard' && typeof data !== 'string';
+        if (imageFrame) {
+          clipboardBinaryQueued++;
+          clipboardBinaryBytes += data.byteLength;
+          if (clipboardBinaryQueued > 256 || clipboardBinaryBytes > 16 * 1024 * 1024 + 1024) throw Error('resource-flood');
+        } else if (++resourceQueued > 4) throw Error('resource-flood');
         resourceTail = resourceTail.then(async () => {
           if (ended || liveness.expired('peer')) throw Error('expired-peer');
           await onResource(message.lane, data, abort.signal);
-        }).catch(() => { void close('resource-refused'); }).finally(() => { resourceQueued--; });
+        }).catch(() => { void close('resource-refused'); }).finally(() => {
+          if (imageFrame) {
+            clipboardBinaryQueued--; clipboardBinaryBytes -= data.byteLength;
+          } else resourceQueued--;
+        });
       } else if (message.type === 'failed') {
         if (!schema(message, [])) throw Error('failed');
         void close('transport-failed');

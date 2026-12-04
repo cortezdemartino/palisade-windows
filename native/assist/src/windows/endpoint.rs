@@ -913,6 +913,17 @@ impl Endpoint {
                 return Err(Error::StaleOperation);
             }
             let version = self.extension_version.ok_or(Error::UnsupportedVersion)?;
+            if version < 2
+                && matches!(
+                    &operation,
+                    crate::resource::TextOperation::ImageOffer { .. }
+                        | crate::resource::TextOperation::ImageChunk { .. }
+                        | crate::resource::TextOperation::ImageFinish { .. }
+                        | crate::resource::TextOperation::ImageCancel { .. }
+                )
+            {
+                return Err(Error::UnsupportedVersion);
+            }
             if let crate::resource::TextOperation::Send {
                 version: offered, ..
             } = &operation

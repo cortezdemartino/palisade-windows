@@ -99,7 +99,10 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
       const value = result.answer;
       if (value?.outcome === 'error') return privatePeer.answer(value, 'text');
       if (!exact(value, ['outcome', 'result']) || value.outcome !== 'ok') return false;
-      if (entry.operation.action === 'verify-send') return exact(value.result, []);
+      if (['verify-send', 'image-chunk', 'image-cancel'].includes(entry.operation.action)) return exact(value.result, []);
+      if (['image-offer', 'image-finish'].includes(entry.operation.action))
+        return exact(value.result, ['packet']) && typeof value.result.packet === 'string' &&
+          Buffer.byteLength(value.result.packet) <= 2048 && value.result.packet.length > 0;
       const record = value.result;
       return exact(record, ['transfer', 'bytes', 'packet']) && typeof record.transfer === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(record.transfer) &&
         Number.isInteger(record.bytes) && record.bytes > 0 && record.bytes <= 65536 &&
@@ -246,10 +249,12 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
       api.resourceText = (session, attempt, operation, document, requestSignal) => {
         const keys = operation?.action === 'send' ? ['action', 'grantId', 'version'] : ['action', 'text'];
         if (!privatePeer.operation({ action: 'check', session, attempt }) || !Number.isInteger(document) || document < 0 || document >= 0xffffffff || revoked ||
-            !exact(operation, keys) || !['send', 'receive', 'verify-send'].includes(operation.action) ||
+            !exact(operation, keys) || !['send', 'receive', 'verify-send', 'image-offer', 'image-chunk', 'image-finish', 'image-cancel'].includes(operation.action) ||
             (operation.action === 'send' ? !Number.isInteger(operation.version) || operation.version < 1 || operation.version > 3 ||
               typeof operation.grantId !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(operation.grantId) :
-              typeof operation.text !== 'string' || !operation.text || operation.text.length > 16384 || Buffer.byteLength(operation.text) > 65536)) return Promise.reject(unavailable());
+              typeof operation.text !== 'string' || !operation.text ||
+              operation.text.length > (operation.action === 'image-chunk' ? 45000 : 16384) ||
+              Buffer.byteLength(operation.text) > 65536)) return Promise.reject(unavailable());
         return send({ type: 'resource-text', session, attempt, operation, document }, nativeProtocol.NATIVE_LIMITS.requestTimeoutMs, false, requestSignal).then(reply => {
           if (reply.answer.outcome === 'error') throw new nativeProtocol.NativeBridgeError(reply.answer.code);
           return reply.answer.result;
