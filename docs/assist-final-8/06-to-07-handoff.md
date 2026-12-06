@@ -1,0 +1,3 @@
+# Phase 07 handoff
+
+Start from the exact Windows Phase 06 commit and authorised Web candidate. Reuse the secure source lifetime check, source fencing, qualified publisher preload, resource lanes and independent native Stop. Carry forward real encrypted publication, one-click switching, source-scoped annotations and remote cursor, Web #81, approved disposable Windows/issuer access, physical multi-monitor and lifecycle evidence, installed updater and independent review. Start CAP-01–40 as Not Verified. Retain the previous CLIP and FILE qualification cases. Production and cooperative-control gates stay closed.

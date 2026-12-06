@@ -63,7 +63,7 @@ function createLocalVideoHop({ consumer, parent, inspect, enabled = false, onSta
   }
   async function freshBindings(state, local, remote) {
     const ports = [...new Set([...local.keys(), ...remote.keys()])];
-    const response = await inspect(ports);
+    const response = await inspect(ports, state.publicOperation);
     if (active !== state || state.abort.signal.aborted) throw Error('Stopped');
     if (
       !exact(response, ['candidates']) ||

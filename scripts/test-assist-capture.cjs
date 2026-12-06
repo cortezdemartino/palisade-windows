@@ -1,5 +1,6 @@
 'use strict';
 const { spawnSync } = require('node:child_process');
+const { performance } = require('node:perf_hooks');
 const path = require('node:path'),
   fs = require('node:fs/promises');
 const { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options } = require('@electron/fuses');
@@ -24,6 +25,7 @@ async function main() {
     for (const [file, args, result] of cases) {
       const output = path.join(root, 'out', result);
       await fs.rm(output, { force: true });
+      const started = performance.now();
       const run = spawnSync(binary, [path.join(__dirname, file), ...args], {
         cwd: root,
         env,
@@ -36,6 +38,7 @@ async function main() {
       const evidence = JSON.parse(await fs.readFile(output, 'utf8'));
       if (evidence.passed !== true || evidence.electron !== '44.7.2')
         throw Error('Missing exact-runtime capture evidence');
+      console.log('Capture fixture', args[0] || result, Math.round(performance.now() - started), 'ms');
     }
     console.log(
       'Isolated capture component fixtures passed with release file-protocol restrictions.',

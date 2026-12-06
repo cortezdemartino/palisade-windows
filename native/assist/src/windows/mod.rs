@@ -1,5 +1,6 @@
 pub mod activity;
 pub(crate) mod capture;
+mod capture_item;
 pub mod clipboard;
 pub mod consent;
 pub mod custody_probe;

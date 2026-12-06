@@ -318,6 +318,21 @@ fn run_inner(
                         guard.lock().map_err(|_| "watchdog")?.touch(Instant::now());
                         emit(&read_output, request.sequence, Reply::Pulse, &read_signals)?;
                     }
+                    Command::CaptureHealth {
+                        document,
+                        operation,
+                    } if endpoint => {
+                        let live = !read_signals.revoked()
+                            && safety
+                                .as_ref()
+                                .is_some_and(|safety| safety.capture_live(*document, operation));
+                        emit(
+                            &read_output,
+                            request.sequence,
+                            Reply::CaptureHealth { live },
+                            &read_signals,
+                        )?;
+                    }
                     Command::InspectLocalIce { .. } if endpoint => {
                         // Validated and answered by the independently scheduled
                         // root inspector. Consume its sequence, no ordinary work.

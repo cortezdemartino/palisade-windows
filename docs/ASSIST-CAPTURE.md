@@ -12,9 +12,9 @@ or bounded window title and retains the same input exclusion. Unknown/injected
 approval messages, canceled sources and stale decisions cannot activate it.
 The picker allows 30 seconds, native confirmation 60 seconds and combined workflow
 110 seconds inside the canonical request budget. This path has not been exercised
-with actual native confirmation on a test device. Same-process HWND reuse still
-needs a destruction-generation witness or equivalent capture-item lifetime proof;
-process/handle checks alone are not immutable window-instance identity.
+with actual native confirmation on an approved test device. The guardian retains a
+Windows Graphics Capture item and a scoped window lifetime observer alongside its
+process and geometry checks. Exact handle reuse remains a physical qualification case.
 
 The hosted session continues to deny generic display capture. The internal capture coordinator reuses the existing local source picker, requires a visible trusted main window, rechecks the selected source, and creates a separate sandboxed provider in an ephemeral partition. No source is selected automatically. The provider receives only the exact selected source, with audio disabled.
 
@@ -50,4 +50,4 @@ The fixtures do not capture personal applications or entire monitors. Monitor en
 
 ## Integration gate
 
-The canonical docs/49 handoff and companion publication adapter exist. The matching capture component passes an actual Electron/window fixture, while live native coordinator/enrollment/source authorization wiring and real encrypted cross-client publication remain incomplete. Production capture remains disabled until integration, encrypted publication and independent local stop pass review and disposable-device acceptance.
+The qualification desktop uses the isolated consumer and trusted native liveness check. The capture component passes an Electron owned-window fixture. Enrolled encrypted cross-client publication and independent local Stop still require review and disposable-device acceptance before production capture can be enabled. [Phase 06 evidence](assist-final-8/06-cross-client-evidence.md)

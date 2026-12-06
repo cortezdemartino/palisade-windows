@@ -93,6 +93,10 @@ pub enum Command {
         document: u32,
         selection: crate::capture::Selection,
     },
+    CaptureHealth {
+        document: u32,
+        operation: String,
+    },
     InspectLocalIce {
         ports: Vec<u16>,
     },
@@ -191,6 +195,7 @@ impl Ingress {
                 }
                 Command::CaptureSetup { .. }
                 | Command::CaptureSource { .. }
+                | Command::CaptureHealth { .. }
                 | Command::InspectLocalIce { .. }
                     if self.version != 3 =>
                 {
@@ -263,6 +268,9 @@ pub enum Reply {
     },
     CaptureSource {
         accepted: bool,
+    },
+    CaptureHealth {
+        live: bool,
     },
     LocalIce {
         candidates: Vec<crate::capture::LocalCandidate>,

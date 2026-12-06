@@ -16,6 +16,7 @@ use std::{
 };
 #[derive(Default)]
 struct SafetyState {
+    capture: Option<Arc<super::capture::Health>>,
     requests: BTreeMap<u32, GrantRequest>,
     close_revisions: BTreeMap<(u32, String), u64>,
     peer_stops: BTreeMap<(u32, String, String), super::runtime::PeerRevoker>,
@@ -63,6 +64,13 @@ impl GrantRequest {
 #[derive(Clone, Default)]
 pub(crate) struct Safety(Arc<Mutex<SafetyState>>);
 impl Safety {
+    pub(crate) fn capture_live(&self, document: u32, operation: &str) -> bool {
+        if !crate::grant::token(operation, 8, 128) {
+            return false;
+        }
+        let capture = self.0.lock().ok().and_then(|state| state.capture.clone());
+        capture.is_some_and(|source| source.live(document, operation))
+    }
     pub(crate) fn register_request(
         &self,
         sequence: u32,
@@ -444,12 +452,23 @@ impl Endpoint {
         document: u32,
         selection: crate::capture::Selection,
     ) -> bool {
-        self.live().is_ok()
-            && self.document == Some(document)
-            && self
-                .capture
-                .as_mut()
-                .is_some_and(|capture| capture.selected(document, selection).is_ok())
+        if self.live().is_err() || self.document != Some(document) {
+            return false;
+        }
+        let Some(capture) = self.capture.as_mut() else {
+            return false;
+        };
+        if capture.selected(document, selection).is_err() {
+            return false;
+        }
+        let Some(health) = capture.health() else {
+            return false;
+        };
+        let Ok(mut safety) = self.safety.0.lock() else {
+            return false;
+        };
+        safety.capture = Some(Arc::new(health));
+        true
     }
     fn live(&self) -> Result<(), Error> {
         if self.stop.is_stopped() || self.cancelled.load(Ordering::SeqCst) {

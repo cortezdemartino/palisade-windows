@@ -8,6 +8,7 @@ function deferred() { let resolve; const promise = new Promise(done => { resolve
 function setup({ enabled = true, clipboardImageReceive = false, clipboardSync = false } = {}) {
   const requests = [], selections = [], order = [], peerRequests = [], bootstraps = [];
   let bootstrap = async () => { throw new NativeBridgeError("binding-mismatch"); };
+  let captureHealth = true;
   let ice = async () => ({ iceServers: [], iceTransportPolicy: 'all' });
   const textCalls=[], outbound=[], statuses=[];
   let text = async () => { throw new NativeBridgeError('grant-invalid'); };
@@ -28,6 +29,7 @@ function setup({ enabled = true, clipboardImageReceive = false, clipboardSync = 
       if (request.op === 'capture.stop' && fence) await fence.promise;
       return request.op === 'capture.start' ? { operation: request.operation } : {};
     },
+    captureHealth: async () => captureHealth,
     selectCapture: async (selection, document) => { selections.push({ selection, document }); },
     inspectLocalIce: async () => ({ candidates: [] }),
     wait: () => new Promise(() => {}), close: async () => { closed++; },
@@ -55,7 +57,7 @@ function setup({ enabled = true, clipboardImageReceive = false, clipboardSync = 
       } };
       if (name === './capture-publication.cjs') return { createCapturePublication: value => {
         options = value;
-        return { dispose() { disposed++; }, dispatch: (...args) => onStart(...args) };
+        return { dispose() { disposed++; }, dispatch: (...args) => onStart(...args), isCurrent: () => false };
       } };
       return require(name);
     },
@@ -68,6 +70,7 @@ function setup({ enabled = true, clipboardImageReceive = false, clipboardSync = 
   return { runtime, requests, selections, order, scope, options: () => options, closed: () => closed,
     bootstrap: value => { bootstrap = value; }, bootstraps,
     ice: value => { ice = value; },
+    health: value => { captureHealth = value; },
     text: value => { text=value; }, textCalls, outbound, statuses,
     peerOptions: () => peerOptions, peerClosed: () => peerClosed, peerRequests, nativePeer: value => { nativePeer = value; },
     lose: () => lost.abort(), disposed: () => disposed,
@@ -571,6 +574,15 @@ test('qualified runtime verifies the selected physical display before publicatio
   assert.equal(h.selections.length, 1);
   await h.runtime.stopAll();
 });
+test('owned media route verification refuses a lost native source', async () => {
+  const h = setup(); await h.runtime.ready;
+  await h.runtime.dispatch({ op: 'hello' }, h.scope());
+  await h.options().inspect([10000], 'capture_fixture_01');
+  h.health(false);
+  await assert.rejects(h.options().inspect([10000], 'capture_fixture_01'), { code: 'capture-unavailable' });
+  await h.runtime.stopAll();
+});
+
 test('source stop waits for its native fence and does not end enrollment or the launch', async () => {
   const h = setup(); await h.runtime.ready;
   const scope = h.scope(); await h.runtime.dispatch({ op: 'hello' }, scope);

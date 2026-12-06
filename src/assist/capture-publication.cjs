@@ -8,6 +8,7 @@ function createCapturePublication({
   createCapture = createIsolatedCapture,
   onInvalidate = () => {},
   onFatal = () => {},
+  onCaptureState = () => {},
   ...options
 }) {
   let active = null,
@@ -27,13 +28,14 @@ function createCapturePublication({
         active &&
         operation === active.id
       )
-        finish(active, "stopped", "source-lost");
+        void Promise.resolve(finish(active, "stopped", "source-lost")).catch(() => {});
     },
   });
   function finish(operation, state, reason) {
     if (active !== operation || operation.ended) return false;
     operation.ended = true;
     active = null;
+    onCaptureState('stopping');
     operation.scope.signal.removeEventListener("abort", operation.abort);
     // Close main-owned admission immediately. A native fence acknowledgement
     // may be asynchronous; never report terminal success before it arrives.
@@ -51,6 +53,7 @@ function createCapturePublication({
     }
     try { capture.stop(); } catch { failedFence(); }
     const publish = () => {
+      onCaptureState(reason === 'source-lost' ? 'failed' : state);
       operation.scope.emit({
         event: "capture.status",
         operation: operation.id,
@@ -94,6 +97,7 @@ function createCapturePublication({
         );
       retired.add(operation.id);
       active = operation;
+      onCaptureState('picking');
       scope.signal.addEventListener("abort", operation.abort, { once: true });
       if (
         !scope.emit({
@@ -113,6 +117,7 @@ function createCapturePublication({
         const source = capture.selected();
         if (!source) fail("capture-unavailable");
         operation.state = "live";
+        onCaptureState('live');
         operation.snapshot = Object.freeze({
           operation: operation.id,
           room: operation.room,
@@ -154,6 +159,7 @@ function createCapturePublication({
       )
         fail("stale-operation");
       operation.trackSid = request.trackSid;
+      onCaptureState('bound');
       operation.snapshot = Object.freeze({
         ...operation.snapshot,
         trackSid: request.trackSid,
@@ -182,6 +188,7 @@ function createCapturePublication({
     stop,
     dispose,
     current: () => active?.snapshot || null,
+    isCurrent: id => active?.id === id,
     status: () => ({
       operation: active?.id || null,
       state: active?.state || "idle",

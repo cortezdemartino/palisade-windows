@@ -198,6 +198,7 @@ if (!app.requestSingleInstanceLock()) {
 function createMainWindow(profile, startupVerified) {
   const icon = nativeImage.createFromPath(ICON);
   const desktop = createDesktopWindow({ partition: PARTITION, icon, nativeAssist: nativeEndpointEnabled && app.isPackaged && startupVerified,
+    nativeCapture: Boolean(qualification),
     onSettings: () => ({ keepRunningInTray, launchOnLogin: app.getLoginItemSettings().openAtLogin,
       loginAvailable: app.isPackaged && !qualification, version: app.getVersion(), updateStatus, notificationStatus, nativeAssistStatus,
       architecture: process.arch, electronVersion: process.versions.electron,
@@ -302,6 +303,7 @@ function createMainWindow(profile, startupVerified) {
         else if (status === 'Native endpoint unavailable') diagnostics?.helperFailed('ASSIST_ENDPOINT_UNAVAILABLE');
         else if (status === 'Clipboard transport failed') diagnostics?.helperFailed('ASSIST_CLIPBOARD_TRANSPORT_FAILED');
         else if (status === 'File transport failed') diagnostics?.helperFailed('ASSIST_FILE_TRANSPORT_FAILED');
+        else if (status === 'Capture source unavailable') diagnostics?.helperFailed('ASSIST_CAPTURE_SOURCE_UNAVAILABLE');
       } });
     void nativeAssistRuntime.ready.catch(() => {});
     nativeAssistBridge = installNativeBridge(contents, { enabled: true,
@@ -312,11 +314,12 @@ function createMainWindow(profile, startupVerified) {
   contents.on('render-process-gone', () => assistCapture?.stop());
   const revokeCapture = () => { assistCapture?.stop(); void nativeAssistRuntime?.stopAll().catch(() => {}); };
   for (const name of ['lock-screen', 'suspend', 'shutdown']) powerMonitor.on(name, revokeCapture);
-  for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(name, revokeCapture);
+  const displayChanged = () => { assistCapture?.stop(); void nativeAssistRuntime?.stopCapture('source-lost').catch(() => {}); };
+  for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(name, displayChanged);
   window.once('closed', () => {
     nativeAssistBridge?.dispose(); assistBridge?.dispose(); assistCapture?.dispose();
     for (const name of ['lock-screen', 'suspend', 'shutdown']) powerMonitor.removeListener(name, revokeCapture);
-    for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.removeListener(name, revokeCapture);
+    for (const name of ['display-added', 'display-removed', 'display-metrics-changed']) screen.removeListener(name, displayChanged);
   });
   if (diagnostics && diagnosticsStore) {
     diagnostics.watchContents(contents);
@@ -491,6 +494,8 @@ function updateTrayMenu() {
       { label: 'Open Palisade', click: openWindow },
       ...(exitWaiting ? [{ label: 'Quit pending: stopping assistance', enabled: false }] : []),
       ...(nativeEndpointEnabled ? [{ label: nativeAssistStatus, enabled: false },
+        { label: 'Stop sharing', enabled: nativeAssistRuntime?.captureActive() === true,
+          click: () => { void nativeAssistRuntime?.stopCapture().catch(() => {}); } },
         { label: 'Stop assistance', click: () => { void nativeAssistRuntime?.stopAll().catch(() => {}); } }] : []),
       ...(assistCapture?.busy() === true ? [{ label: 'Stop screen sharing and reload Palisade', click: () => assistCapture?.stop() }] : []),
       { type: 'separator' },

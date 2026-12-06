@@ -161,6 +161,7 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
     if (endpoint && entry.type === 'peer') return exact(result, ['type', 'document', 'answer']) &&
       result.type === 'peer' && result.document === entry.document && privatePeer.answer(result.answer, entry.operation.action);
     if (endpoint && entry.type === 'capture-setup') return exact(result, ['type', 'enabled']) && result.type === entry.type && typeof result.enabled === 'boolean';
+    if (endpoint && entry.type === 'capture-health') return exact(result, ['type', 'live']) && result.type === entry.type && typeof result.live === 'boolean';
     if (endpoint && entry.type === 'capture-source') return exact(result, ['type', 'accepted']) && result.type === entry.type && typeof result.accepted === 'boolean';
     if (endpoint && entry.type === 'inspect-local-ice') return exact(result, ['type', 'candidates']) && result.type === 'local-ice' &&
       Array.isArray(result.candidates) && result.candidates.length <= 64 && result.candidates.every(v => exact(v, ['port', 'address']) &&
@@ -334,6 +335,9 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
           if (!v.accepted) throw new nativeProtocol.NativeBridgeError('capture-unavailable');
         });
       };
+      api.captureHealth = (operation, document) => typeof operation === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(operation) &&
+        Number.isInteger(document) && document >= 0 && document < 0xffffffff && !revoked
+        ? send({ type: 'capture-health', operation, document }, 2500, true).then(v => v.live) : Promise.reject(unavailable());
       api.inspectLocalIce = ports => Array.isArray(ports) && ports.length > 0 && ports.length <= 64 &&
         new Set(ports).size === ports.length && ports.every(v => Number.isInteger(v) && v > 0 && v <= 65535)
         && !revoked ? send({ type: 'inspect-local-ice', ports }, 2500, true).then(v => ({ candidates: v.candidates })) : Promise.reject(unavailable());

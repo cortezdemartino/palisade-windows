@@ -102,6 +102,9 @@ enum ResultKind {
     CaptureSource {
         accepted: bool,
     },
+    CaptureHealth {
+        live: bool,
+    },
     LocalIce {
         candidates: Vec<crate::capture::LocalCandidate>,
     },
@@ -156,6 +159,7 @@ enum Kind {
     Peer,
     CaptureSetup,
     CaptureSource,
+    CaptureHealth,
     InspectLocalIce,
     SourceStop,
     Native,
@@ -185,6 +189,7 @@ impl Kind {
             Command::Peer { .. } => Self::Peer,
             Command::CaptureSetup { .. } => Self::CaptureSetup,
             Command::CaptureSource { .. } => Self::CaptureSource,
+            Command::CaptureHealth { .. } => Self::CaptureHealth,
             Command::InspectLocalIce { .. } => Self::InspectLocalIce,
             Command::Native {
                 operation:
@@ -248,6 +253,7 @@ fn validated(
         (Kind::CancelNative, ResultKind::CancelNative { .. }) => endpoint,
         (Kind::CaptureSetup, ResultKind::CaptureSetup { .. })
         | (Kind::CaptureSource, ResultKind::CaptureSource { .. })
+        | (Kind::CaptureHealth, ResultKind::CaptureHealth { .. })
         | (Kind::InspectLocalIce, ResultKind::LocalIce { .. }) => endpoint,
         (
             Kind::Hello,
@@ -672,6 +678,7 @@ fn run_inner(
                             | Kind::Pulse
                             | Kind::Shutdown
                             | Kind::SourceStop
+                            | Kind::CaptureHealth
                             | Kind::InspectLocalIce
                     ) && state
                         .pending
@@ -687,6 +694,7 @@ fn run_inner(
                                     | Kind::Pulse
                                     | Kind::Shutdown
                                     | Kind::SourceStop
+                                    | Kind::CaptureHealth
                                     | Kind::InspectLocalIce
                             )
                         })

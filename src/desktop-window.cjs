@@ -44,7 +44,7 @@ function lockLocalContents(contents) {
   contents.session.setDevicePermissionHandler(() => false);
 }
 
-function createDesktopWindow({ partition, icon, nativeAssist = false, onSettings = () => ({}), onDeviceAction = () => {}, onMediaSettings = () => {} }) {
+function createDesktopWindow({ partition, icon, nativeAssist = false, nativeCapture = false, onSettings = () => ({}), onDeviceAction = () => {}, onMediaSettings = () => {} }) {
   const window = new BrowserWindow({
     title: 'Palisade', width: 1240, height: 780, minWidth: 640, minHeight: 440,
     backgroundColor: '#0d0f14', icon, show: false, autoHideMenuBar: true,
@@ -53,7 +53,7 @@ function createDesktopWindow({ partition, icon, nativeAssist = false, onSettings
   });
   const view = new WebContentsView({ webPreferences: {
     ...SECURE_WEB_PREFERENCES, partition, javascript: true, backgroundThrottling: false,
-    preload: path.join(__dirname, 'chat-notifications-preload.cjs'),
+    preload: path.join(__dirname, nativeAssist && nativeCapture ? 'assist/hosted-preload.cjs' : 'chat-notifications-preload.cjs'),
     additionalArguments: nativeAssist === true ? ['--palisade-assist-native', '--palisade-assist-native-origin=' + PALISADE_ORIGIN] : [],
   } });
   const controls = new WebContentsView({ webPreferences: {

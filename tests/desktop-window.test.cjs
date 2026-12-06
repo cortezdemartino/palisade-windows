@@ -106,6 +106,19 @@ test('Tabler controls reserve a separate strip and reject untrusted window comma
   owner.fullScreen = false; owner.emit('leave-full-screen'); assert.equal(controls.visible, true); assert.equal(view.bounds.y, 36); assert.equal(view.bounds.height, 864);
   owner.emit('closed'); assert.equal(view.webContents.closed, true); assert.equal(controls.webContents.closed, true);
   assert.equal(ipcMain.listenerCount('palisade:window-control'), 0);
+
+  for (const [nativeAssist, nativeCapture, expected] of [
+    [false, true, 'chat-notifications-preload.cjs'],
+    [true, false, 'chat-notifications-preload.cjs'],
+    [true, true, 'hosted-preload.cjs'],
+  ]) {
+    const index = views.length;
+    context.module.exports.createDesktopWindow({ nativeAssist, nativeCapture });
+    const preferences = views[index].options.webPreferences;
+    assert.equal(path.basename(preferences.preload), expected);
+    if (nativeAssist) assert.match(preferences.additionalArguments[1], /^--palisade-assist-native-origin=https:\/\//);
+    owner.emit('closed');
+  }
 });
 
 test('local preload exposes only fixed controls and strips Electron events from state updates', () => {

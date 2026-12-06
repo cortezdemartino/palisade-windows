@@ -1,6 +1,7 @@
 //! Native capture provenance. The trusted application selects media; the hosted
 //! page supplies neither geometry, HWND nor this non-deserializable binding.
 use super::{
+    capture_item::{CaptureItem, Target},
     input::Source,
     input_owner::InputOwner,
     process_input::custody::Client,
@@ -13,7 +14,7 @@ use crate::{
 use std::{
     collections::BTreeSet,
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 use windows_sys::Win32::{
     Foundation::*,
@@ -33,17 +34,23 @@ fn retire_pending(pending: &mut Option<Pending>, stop: &SessionStop) {
     }
 }
 enum NativeSource {
-    Screen(Source),
+    Screen {
+        source: Source,
+        monitor: usize,
+        item: CaptureItem,
+    },
     Window {
         hwnd: usize,
         pid: u32,
-        _process: OwnedHandle,
+        thread: u32,
+        process: OwnedHandle,
+        item: CaptureItem,
     },
 }
 impl NativeSource {
     fn description(&self) -> Result<String, &'static str> {
         match self {
-            Self::Screen(source) => Ok(format!(
+            Self::Screen { source, .. } => Ok(format!(
                 "Screen: {} × {} pixels at ({}, {}).",
                 source.width, source.height, source.x, source.y
             )),
@@ -73,15 +80,24 @@ impl NativeSource {
         match selection.validate()? {
             Kind::Screen => {
                 let source = selection.bounds.clone().ok_or("invalid-source")?;
-                source.current_monitor()?;
-                Ok(Self::Screen(source))
+                let monitor = source.monitor_handle()?;
+                let item = CaptureItem::open(Target::Monitor(monitor))?;
+                if source.monitor_handle()? != monitor || !item.live() {
+                    return Err("source-changed");
+                }
+                Ok(Self::Screen {
+                    source,
+                    monitor,
+                    item,
+                })
             }
             Kind::Window(value) => {
                 let hwnd = usize::try_from(value).map_err(|_| "invalid-source")?;
                 let mut pid = 0;
-                if unsafe { IsWindow(hwnd as HWND) } == 0
+                let thread = unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) };
+                if thread == 0
+                    || unsafe { IsWindow(hwnd as HWND) } == 0
                     || unsafe { IsWindowVisible(hwnd as HWND) } == 0
-                    || unsafe { GetWindowThreadProcessId(hwnd as HWND, &mut pid) } == 0
                 {
                     return Err("source-ended");
                 }
@@ -113,11 +129,18 @@ impl NativeSource {
                 {
                     return Err("source-unavailable");
                 }
-                Ok(Self::Window {
+                let item = CaptureItem::open(Target::Window(hwnd))?;
+                let source = Self::Window {
                     hwnd,
                     pid,
-                    _process: process,
-                })
+                    thread,
+                    process,
+                    item,
+                };
+                if !source.live() {
+                    return Err("source-ended");
+                }
+                Ok(source)
             }
         }
     }
@@ -126,17 +149,31 @@ impl NativeSource {
             return false;
         }
         match self {
-            Self::Screen(source) => source.current_monitor().is_ok(),
+            Self::Screen {
+                source,
+                monitor,
+                item,
+            } => {
+                item.live()
+                    && source
+                        .monitor_handle()
+                        .is_ok_and(|current| current == *monitor)
+            }
             Self::Window {
                 hwnd,
                 pid,
-                _process,
+                thread,
+                process,
+                item,
             } => {
                 let mut current = 0;
                 unsafe {
-                    WaitForSingleObject(_process.as_raw_handle(), 0) == WAIT_TIMEOUT
+                    item.live()
+                        && WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT
                         && IsWindow(*hwnd as HWND) != 0
-                        && GetWindowThreadProcessId(*hwnd as HWND, &mut current) != 0
+                        && IsWindowVisible(*hwnd as HWND) != 0
+                        && IsIconic(*hwnd as HWND) == 0
+                        && GetWindowThreadProcessId(*hwnd as HWND, &mut current) == *thread
                         && current == *pid
                 }
             }
@@ -178,6 +215,19 @@ impl Binding {
 impl crate::cancellation::StopWitness for Binding {
     fn stopped(&self) -> bool {
         !self.live()
+    }
+}
+pub(crate) struct Health {
+    key: SourceKey,
+    source: Weak<NativeSource>,
+    stop: Weak<SourceWitness>,
+}
+impl Health {
+    pub(crate) fn live(&self, document: u32, operation: &str) -> bool {
+        self.key.document == document
+            && self.key.operation == operation
+            && self.stop.upgrade().is_some_and(|stop| stop.live())
+            && self.source.upgrade().is_some_and(|source| source.live())
     }
 }
 pub(crate) struct Capture {
@@ -315,6 +365,14 @@ impl Capture {
         active.stream = Some(stream.into());
         Ok(())
     }
+    pub(crate) fn health(&self) -> Option<Health> {
+        let active = self.active.as_ref()?;
+        Some(Health {
+            key: active.key.clone(),
+            source: Arc::downgrade(&active.source),
+            stop: Arc::downgrade(&active.witness),
+        })
+    }
     pub(crate) fn binding(&mut self) -> Result<Binding, &'static str> {
         self.harvest();
         let active = self.active.as_ref().ok_or("source-required")?;
@@ -323,7 +381,7 @@ impl Capture {
             room: active.room.clone(),
             stream: active.stream.clone().ok_or("source-unbound")?,
             geometry: match &*active.source {
-                NativeSource::Screen(source) => Some(source.clone()),
+                NativeSource::Screen { source, .. } => Some(source.clone()),
                 NativeSource::Window { .. } => None,
             },
             witness: active.witness.clone(),

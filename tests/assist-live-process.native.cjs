@@ -13,6 +13,15 @@ const hello = { type: 'hello', protocol: PROTOCOL, version: 1, challenge: random
 const canonical = (op, fields = {}) => ({ p: 'palisade.assist.native', v: 1, id: randomBytes(12).toString('base64url'), op, ...fields });
 const extension = (op, version, fields = {}) => ({ p: 'palisade.assist.native.ext', v: version, id: randomBytes(12).toString('base64url'), op, ...fields });
 
+test('native capture health stays false without an owned selected source', async () => {
+  const lifecycle = createAssistLifecycle();
+  const channel = await openLiveChannel({ binary, manifestFile, lifecycle, probe: true, ownedTree: true, endpoint: true });
+  try {
+    assert.equal(await channel.captureHealth('capture_fixture_01', 4), false);
+    await assert.rejects(channel.captureHealth('bad', 4));
+  } finally { await channel.close(); }
+});
+
 test('actual resource session bootstrap refuses a probe before HTTPS or resource authority and keeps the channel usable', async () => {
   const lifecycle = createAssistLifecycle();
   const channel = await openLiveChannel({ binary, manifestFile, lifecycle, probe: true, ownedTree: true, endpoint: true });

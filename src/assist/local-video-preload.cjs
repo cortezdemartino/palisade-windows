@@ -20,7 +20,10 @@ function selectedRoute(ice) {
   const { ipcRenderer } = require('electron');
   if (!process.isMainFrame) return;
   const provider = location.href === 'palisade-controls://app/assist-provider.html';
-  if (!provider && location.origin !== 'https://palisade.onyxops.org') return;
+  const originPrefix = '--palisade-assist-native-origin=';
+  const allowedOrigin = process.argv.find(value => value.startsWith(originPrefix))?.slice(originPrefix.length)
+    ?? 'https://palisade.onyxops.org';
+  if (!provider && location.origin !== allowedOrigin) return;
   const documentId = crypto.randomUUID(),
     command = 'palisade:local-video-command',
     channel = 'palisade:local-video-event';
@@ -30,6 +33,8 @@ function selectedRoute(ice) {
     let pc = null,
       track = null,
       node = null,
+      exposedStream = null,
+      label = null,
       expectedPeer = null,
       ownFingerprint = null,
       timer = null,
@@ -64,6 +69,7 @@ function selectedRoute(ice) {
         node.srcObject = null;
         node.remove();
         node = null;
+        exposedStream = null;
       }
       if (notify) emit('stopped');
     }
@@ -179,6 +185,12 @@ function selectedRoute(ice) {
       if (operation && operation !== message.operation) throw Error('Invalid operation');
       if (message.type === 'heartbeat') {
         live();
+        if (!provider && exposed && (!node?.isConnected || node.srcObject !== exposedStream ||
+          node.getAttribute('data-palisade-assist-capture') !== label || track?.readyState !== 'live' ||
+          exposedStream.getVideoTracks().length !== 1 || exposedStream.getVideoTracks()[0] !== track)) {
+          stop();
+          return;
+        }
         if (
           !Number.isInteger(message.sequence) ||
           message.sequence <= lastSequence ||
@@ -292,7 +304,9 @@ function selectedRoute(ice) {
         node.id = 'palisade-capture-' + operation;
         if (message.publicOperation !== null) node.setAttribute('data-palisade-assist-capture', message.publicOperation);
         node.hidden = true;
-        node.srcObject = new MediaStream([track]);
+        label = message.publicOperation;
+        exposedStream = new MediaStream([track]);
+        node.srcObject = exposedStream;
         document.body.append(node);
         exposed = true;
         emit('exposed', { elementId: node.id, publicOperation: message.publicOperation });

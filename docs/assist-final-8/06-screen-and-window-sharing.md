@@ -1,0 +1,3 @@
+# Screen and window sharing
+
+In the isolated qualified client, start an existing voice/video share and choose a screen or a window in the owned picker. Confirm the exact source in the native prompt. The local provider starts only after that decision. The picker never defaults to another display. The host can use Stop sharing in the app tray independently of the hosted page. Window title changes and movement do not confer a new source. A minimized, hidden, destroyed or untrustworthy window is terminal for its source operation. Select again after recovery. Real enrolled cross-client sharing remains Not Verified.

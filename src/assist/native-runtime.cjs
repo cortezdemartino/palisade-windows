@@ -26,7 +26,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
   };
   report('Starting native endpoint');
   const opening = openLiveChannel({ lifecycle, binary, manifestFile, probe, ownedTree: true, endpoint: true });
-  let publication = null;
+  let publication = null, sourceGeneration = 0;
   const sourceFences = new Map();
   const inputFences = new Map();
   const peers = new Map();
@@ -93,15 +93,23 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
     if (ended) return;
     const { createCapturePublication } = require('./capture-publication.cjs');
     publication = createCapturePublication({ ...captureOptions, enabled: true,
-      inspect: ports => channel.inspectLocalIce(ports),
+      inspect: async (ports, operation) => {
+        if (operation && !await channel.captureHealth(operation, document)) throw new NativeBridgeError('capture-unavailable');
+        return channel.inspectLocalIce(ports);
+      },
+      onCaptureState: state => report({ picking: 'Awaiting source selection', live: 'Source ready; awaiting media publication',
+        bound: 'Publication reported; awaiting peer verification', stopping: 'Stopping sharing; cleanup pending',
+        stopped: 'Sharing stopped',
+        failed: 'Capture source unavailable', cancelled: 'Sharing cancelled' }[state]),
       onSelect: async (selected, { publicOperation }) => {
         if (ended || failed) throw new NativeBridgeError('stopped');
         let bounds = null;
+        const generation = ++sourceGeneration;
         if (selected.id.startsWith('screen:')) {
           const display = captureOptions.screen.getAllDisplays().find(value => String(value.id) === selected.display_id);
           if (!display) throw new NativeBridgeError('capture-unavailable');
           const physical = captureOptions.screen.dipToScreenRect(null, display.bounds);
-          bounds = { ...physical, generation: 1 };
+          bounds = { ...physical, generation };
         }
         await channel.selectCapture({ operation: publicOperation, source: selected.id,
           display: selected.display_id || null, bounds }, document);
@@ -670,11 +678,20 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           catch (error) { await fenceSource(request.operation); throw error; }
         }
         if (request.op === 'capture.bind') {
-          await channel.request(request, scope.generation);
-          try { return await publication.dispatch(request, scope); }
-          catch (error) { await fenceSource(request.operation); throw error; }
+          try {
+            const capture = publication.current();
+            if (capture?.operation !== request.operation || capture.trackSid !== null ||
+                !await channel.captureHealth(request.operation, scope.generation))
+              throw new NativeBridgeError('stale-operation');
+            await channel.request(request, scope.generation);
+            return await publication.dispatch(request, scope);
+          } catch (error) {
+            if (publication.isCurrent(request.operation)) await publication.stop('source-lost');
+            else await fenceSource(request.operation);
+            throw error;
+          }
         }
-        await fenceSource(request.operation);
+        if (!publication.isCurrent(request.operation)) await fenceSource(request.operation);
         return publication.dispatch(request, scope);
       }
       const result = await channel.request(request, scope.generation, request.op === 'grant.offer' ? scope.signal : undefined);
@@ -701,6 +718,8 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
       throw error;
     } finally { scope.signal.removeEventListener('abort', cancel); }
   }
-  return Object.freeze({ dispatch, stopAll, ready: configured.then(() => undefined) });
+  return Object.freeze({ dispatch, stopAll,
+    stopCapture: async (reason = 'local-stop') => publication?.stop(reason),
+    captureActive: () => Boolean(publication?.status().operation), ready: configured.then(() => undefined) });
 }
 module.exports = { createNativeRuntime };

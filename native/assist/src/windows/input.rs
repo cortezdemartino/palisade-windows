@@ -19,6 +19,9 @@ impl Source {
             && y < i64::from(self.y) + i64::from(self.height)
     }
     pub fn current_monitor(&self) -> Result<(), &'static str> {
+        self.monitor_handle().map(|_| ())
+    }
+    pub(super) fn monitor_handle(&self) -> Result<usize, &'static str> {
         self.point(0., 0.)?;
         unsafe {
             let _dpi = DpiScope::enter()?;
@@ -42,8 +45,8 @@ impl Source {
             if !valid {
                 return Err("source-changed");
             }
+            Ok(handle as usize)
         }
-        Ok(())
     }
 }
 pub fn ordinary_desktop() -> Result<(), &'static str> {
