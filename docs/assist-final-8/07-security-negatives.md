@@ -1,0 +1,3 @@
+# Security regression evidence
+
+The ordinary native and packaged suites cover grant, session and peer mismatch, replay and expiry, unsafe IPC, malformed payloads, bad certificates, stale source/peer operations, process death, corrupt resources and absent cleanup receipts using signed or synthetic fixtures. The Windows checkout digest mismatch is a qualification evidence defect. The Web #81 failure remains an observed browser-fixture regression with no demonstrated transport root cause. Real protected desktop, physical input and E2EE against an observer require independent approved testing. [Defect register](07-defect-register.md)

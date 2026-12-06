@@ -6,4 +6,5 @@ src/updates/notes-history.cjs text eol=lf
 src/updates/downloader.cjs text eol=lf
 assets/update-key-transitions.json text eol=lf
 tests/release-notes.test.cjs text eol=lf
+tests/fixtures/assist-interop-manifest.json text eol=lf
 integrations/manager/** -text

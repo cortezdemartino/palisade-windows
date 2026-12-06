@@ -1,0 +1,3 @@
+# Capture acceptance
+
+Phase 06 is committed. Windows uses exact selected source identity, native consent, an isolated local DTLS video path, qualified hosted consumer and scoped Stop. The owned Win32 window fixture establishes an invalidated witness after destruction. Electron fixtures cover selected window pixels, wrong certificate and socket refusal, stale DOM, crash and teardown. Approved source attribution through encrypted Web playback, one-click source switching, viewport/cursor/annotations, numeric HWND reuse and physical mixed DPI remain open. Each physical `CAP-01` through `CAP-40` remains Not Verified in the [case ledger](06-cross-client-evidence.md).

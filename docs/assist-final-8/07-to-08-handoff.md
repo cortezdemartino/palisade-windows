@@ -1,0 +1,5 @@
+# Phase 08 security and release handoff
+
+**Release qualification blocked.** Start from the exact Windows build and package hash record, the pinned companion source and the [canonical gate output](07-readiness-evaluation.md). Follow the [case ledger](07-acceptance-results.md) and preserve the CLIP, FILE and CAP records. Keep production and unqualified cooperative input off.
+
+Obtain Windows #5 device/candidate authorization and separately verified test issuer, then prove enrollment, attributed encrypted sharing, scoped input/clipboard/files, fresh recovery, trusted relay, physical Stop, desktop transitions and installed updater. Prove safe delivery-time arbitration before widening dual control. Close the browser fixture and exact artifact provenance gaps. Commission independent review under Web #33 with exact source, immutable artifact digests, original negative evidence and proof of physical cleanup. Production issuer #47, TURN #48, Firefox #49 and exact owner approval are separate entry gates for release.

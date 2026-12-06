@@ -1,0 +1,5 @@
+# Qualification environment
+
+Available evidence surfaces include local Windows unit and non-authorizing process tests, synthetic Electron media, the Windows Actions runner, and read-only Web sources and committed evidence. The local tool inventory found no Docker executable on PATH and no supplied disposable test profile or device authorization. The previous Web VPS exists in historical records. No approved session credentials or run access were supplied for this campaign.
+
+Windows #5 needs a named disposable Windows 11 x64 device and explicit approval for the exact source and hash, Windows 10 coverage where supported, mixed-DPI multi-monitor hardware, and physical keyboards/mice and international layouts. Supply isolated Synapse, admin service, LiveKit, workspace and voice room, separate publisher/helper Matrix devices, test issuer and independently verified public fingerprint, relay and Chromium/Firefox hosts. Supply access privately. Use synthetic clipboard and files. [Qualification setup](../ASSIST-QUALIFICATION-SETUP.md) · [Windows #5](https://github.com/cortezdemartino/palisade-windows/issues/5)

@@ -87,6 +87,25 @@ jobs:
             npm run test:assist-peer
             if ($LASTEXITCODE -ne 0) { throw 'Owned remote input transport checks failed.' }
           } finally { Remove-Item Env:PALISADE_WINDOW_SMOKE_ASAR -ErrorAction SilentlyContinue }
+      - name: Record exact Windows candidate hashes
+        run: |
+          $app = Get-Content package.json -Raw | ConvertFrom-Json
+          $installer = "out/Palisade-Setup-$($app.version)-x64.exe"
+          $resources = 'out/win-unpacked/resources'
+          $digest = { param($file) (Get-FileHash -LiteralPath $file -Algorithm SHA256 -ErrorAction Stop).Hash.ToLowerInvariant() }
+          $report = [ordered]@{
+            windowsCommit = $env:GITHUB_SHA
+            applicationVersion = $app.version
+            electronVersion = $app.devDependencies.electron
+            osVersion = [System.Environment]::OSVersion.Version.ToString()
+            architecture = [System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString()
+            installerSha256 = & $digest $installer
+            archiveSha256 = & $digest "$resources/app.asar"
+            helperSha256 = & $digest "$resources/assist/Palisade-Assist.exe"
+            manifestSha256 = & $digest 'tests/fixtures/assist-interop-manifest.json'
+          } | ConvertTo-Json
+          $report | Set-Content -LiteralPath 'out/assist-candidate-sha256.json' -Encoding utf8
+          Write-Output $report
       - name: Upload installer and UI evidence
         uses: actions/upload-artifact@v4
         with:
@@ -95,5 +114,6 @@ jobs:
             out/Palisade-Setup-*.exe
             out/settings-ux/*.png
             out/settings-ux-result.json
+            out/assist-candidate-sha256.json
           if-no-files-found: error
           retention-days: 14

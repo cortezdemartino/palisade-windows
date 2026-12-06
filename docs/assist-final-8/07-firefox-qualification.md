@@ -1,0 +1,3 @@
+# Firefox qualification
+
+The inspected Playwright Firefox project requires `PLAYWRIGHT_FIREFOX=1` and excludes `assistAcceptance`, `voice.spec` and `video.spec`. An invocation that selects both projects does not exercise those suites on Firefox. The prior environment exhausted process/thread capacity. Use a disposable capable host and the Firefox-specific voice suite, then scope an Assist-compatible browser harness with normal sandboxing and browser clipboard restrictions. Exact Firefox Assist evidence remains Not Verified. [Firefox intervention](https://github.com/cortezdemartino/project-palisade/issues/49)

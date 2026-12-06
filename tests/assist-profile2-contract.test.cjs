@@ -60,6 +60,9 @@ test("canonical v2 release authority and ownership match every shared scenario",
 
 test("interop manifest agrees with every pinned fixture and preserves the acceptance inventory", () => {
   const manifest = require("./fixtures/assist-interop-manifest.json");
+  const manifestBytes = fs.readFileSync(path.join(root, "assist-interop-manifest.json"));
+  assert.equal(createHash("sha256").update(manifestBytes).digest("hex"),
+    provenance.fixtureSha256["assist-interop-manifest.json"], "raw checkout bytes must match the candidate pin");
   const files = {
     "control-v1": "assist-control-v1.json", "control-v2": "assist-control-v2.json",
     "control-v2-schema": "assist-control-v2.schema.json", "control-v2-profile2": "assist-control-v2-profile2.json",

@@ -1,0 +1,3 @@
+# Native enrollment
+
+Qualification packaging binds the compiled namespace, origin, issuer fingerprint and selected capability flags to the packaged helper integrity record. The ordinary package verifier checks the production-origin build policy, inactive adapters and absent qualification profile. Signed fixtures and process probes cover bad signatures, issuer, endpoint, session and replay refusal within their evidence class. Test accounts, issuer and actual enrolled positive chain are blocked on Windows #5. Exercise delayed old responses and navigation against actual enrollment on the approved candidate.

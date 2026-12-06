@@ -1,0 +1,3 @@
+# Performance
+
+Record per-fixture wall-clock timings from `test:assist-capture` in the matching CI logs. The starting package recorded 0.473 s for the DOM fixture, 0.871 s for synthetic DTLS, 9.554 s for 12 negative scenarios, 3.078 s for owned-window capture, and 3.329 s for the synthetic publication adapter. Real capture FPS and latency, input latency, file throughput and memory, clipboard delay, relay, sustained workloads, staged Stop latencies and percentile estimates require approved samples. [Starting packaged run](https://github.com/cortezdemartino/palisade-windows/actions/runs/47619423622)
