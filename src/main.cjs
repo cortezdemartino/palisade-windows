@@ -301,6 +301,7 @@ function createMainWindow(profile, startupVerified) {
         if (status === 'Cleanup failed') diagnostics?.helperFailed('ASSIST_CLEANUP_FAILED');
         else if (status === 'Native endpoint unavailable') diagnostics?.helperFailed('ASSIST_ENDPOINT_UNAVAILABLE');
         else if (status === 'Clipboard transport failed') diagnostics?.helperFailed('ASSIST_CLIPBOARD_TRANSPORT_FAILED');
+        else if (status === 'File transport failed') diagnostics?.helperFailed('ASSIST_FILE_TRANSPORT_FAILED');
       } });
     void nativeAssistRuntime.ready.catch(() => {});
     nativeAssistBridge = installNativeBridge(contents, { enabled: true,

@@ -75,7 +75,8 @@ test('bridge peer.close during a pending grant fences only that session through 
     close: async () => { closed++; }, wait: () => new Promise(() => {}),
   };
   const context = { module: { exports: {} },
-    require: name => name === './live-channel.cjs' ? { openLiveChannel: async () => native }
+    require: name => name === './file-lane.cjs' ? require('../src/assist/file-lane.cjs')
+      : name === './live-channel.cjs' ? { openLiveChannel: async () => native }
       : name === './native-protocol.cjs' ? contract : name === './native-extension.cjs' ? require('../src/assist/native-extension.cjs') : require(name) };
   vm.runInNewContext(fs.readFileSync(require.resolve('../src/assist/native-runtime.cjs'), 'utf8'), context);
   const runtime = context.module.exports.createNativeRuntime({ lifecycle: {} });

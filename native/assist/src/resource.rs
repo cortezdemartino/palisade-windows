@@ -6,6 +6,45 @@ use zeroize::Zeroize;
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", deny_unknown_fields, rename_all = "kebab-case")]
 pub enum TextOperation {
+    FileDrop {
+        text: String,
+    },
+    FileQueue {
+        text: String,
+    },
+    FileDequeue {
+        text: String,
+    },
+    FileSave {
+        text: String,
+    },
+    FileInterrupt {
+        text: String,
+    },
+    FileResume {
+        text: String,
+    },
+    FileSend {
+        text: String,
+    },
+    FilePeer {
+        text: String,
+    },
+    FileChunk {
+        text: String,
+    },
+    FileNext {
+        text: String,
+    },
+    FileVerify {
+        text: String,
+    },
+    FileVerifyFrame {
+        text: String,
+    },
+    FileCancel {
+        text: String,
+    },
     ImageOffer {
         text: String,
     },
@@ -62,6 +101,19 @@ impl Drop for TextOperation {
         match self {
             Self::Receive { text }
             | Self::VerifySend { text }
+            | Self::FileDrop { text }
+            | Self::FileQueue { text }
+            | Self::FileDequeue { text }
+            | Self::FileSave { text }
+            | Self::FileInterrupt { text }
+            | Self::FileResume { text }
+            | Self::FileSend { text }
+            | Self::FilePeer { text }
+            | Self::FileChunk { text }
+            | Self::FileNext { text }
+            | Self::FileVerify { text }
+            | Self::FileVerifyFrame { text }
+            | Self::FileCancel { text }
             | Self::ImageOffer { text }
             | Self::ImageChunk { text }
             | Self::ImageFinish { text }

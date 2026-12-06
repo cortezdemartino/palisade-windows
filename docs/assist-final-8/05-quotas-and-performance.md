@@ -1,0 +1,3 @@
+# File quotas and backpressure
+
+Native file storage retains its 1 GiB individual ceiling and 4 GiB lifetime session accounting across directions. The Windows/Web qualification workflow applies the browser's stricter 256 MiB file limit. Queue length is at most 32 and only one native handle is active per direction, including retained interruption. Incoming file queue capacity is 512 messages and 10 MiB, below the Web receiver's separate 512 MiB memory budget. Outbound file frames wait for the 256 KiB SCTP buffer threshold when needed. Synthetic and package evidence does not establish real throughput, storage pressure behavior or emergency Stop timing over a live connection.

@@ -47,7 +47,8 @@ async function createOwnedInputPeer({ enabled = false, session, helperTransport,
     observed = false, verifying = false, checking = false, requestId = 0, queued = 0, releases = 0, tail = Promise.resolve(),
     tokens = 240, releaseTokens = 64, rateAt = performance.now(), candidateCount = 0,
     inputEnded = inputProfile === 'resources', resourceQueued = 0, clipboardBinaryQueued = 0,
-    clipboardBinaryBytes = 0, resourceTail = Promise.resolve();
+    clipboardBinaryBytes = 0, fileBinaryBytes = 0, fileQueued = 0, fileTail = Promise.resolve(),
+    resourceTail = Promise.resolve();
   const pending = new Map(), remoteCandidates = new Set(), liveness = new Liveness();
   let bootResolve, bootReject, finishedResolve, finishedReject, connectTimer;
   const boot = new Promise((resolve, reject) => { bootResolve = resolve; bootReject = reject; });
@@ -145,7 +146,20 @@ async function createOwnedInputPeer({ enabled = false, session, helperTransport,
         const data = message.data;
         if (typeof data === 'string' ? !data || data.length > 16384 || Buffer.byteLength(data) > 65536 :
             !(data instanceof Uint8Array) || data.byteLength < 5 || data.byteLength > 65540) throw Error('resource-frame');
-        const imageFrame = message.lane === 'clipboard' && typeof data !== 'string';
+        if (message.lane === 'file') {
+          const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+          fileBinaryBytes += size;
+          if (++fileQueued > 512 || fileBinaryBytes > 10 * 1024 * 1024) throw Error('resource-flood');
+          fileTail = fileTail.then(async () => {
+            if (ended || liveness.expired('peer')) throw Error('expired-peer');
+            await onResource('file', data, abort.signal);
+          }).catch(() => { void close('resource-refused'); }).finally(() => {
+            fileQueued--;
+            fileBinaryBytes -= size;
+          });
+          return;
+        }
+        const imageFrame = typeof data !== 'string';
         if (imageFrame) {
           clipboardBinaryQueued++;
           clipboardBinaryBytes += data.byteLength;
@@ -159,6 +173,9 @@ async function createOwnedInputPeer({ enabled = false, session, helperTransport,
             clipboardBinaryQueued--; clipboardBinaryBytes -= data.byteLength;
           } else resourceQueued--;
         });
+      } else if (message.type === 'authenticated-network-loss') {
+        if (!schema(message, []) || !observed) throw Error('invalid-transport');
+        void close('authenticated-network-loss');
       } else if (message.type === 'failed') {
         if (!schema(message, [])) throw Error('failed');
         void close('transport-failed');
@@ -222,7 +239,7 @@ async function createOwnedInputPeer({ enabled = false, session, helperTransport,
     close,
     async sendResource(lane, text, { signal: requestSignal } = {}) {
       const valid = typeof text === 'string' ? text.length > 0 && text.length <= 16384 && Buffer.byteLength(text) <= 65536 :
-        lane === 'clipboard' && text instanceof Uint8Array && text.byteLength >= 5 && text.byteLength <= 32772;
+        ['clipboard', 'file'].includes(lane) && text instanceof Uint8Array && text.byteLength >= 5 && text.byteLength <= 32772;
       const live = () => {
         if (ended || requestSignal?.aborted || !observed || liveness.expired('peer') || !resourceChannels.includes(lane) ||
             !valid)

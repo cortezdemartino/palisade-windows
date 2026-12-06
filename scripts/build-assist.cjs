@@ -8,12 +8,12 @@ const root = path.join(__dirname, '..');
 
 const { nativeNotices } = require('./native-notices.cjs');
 
-const SENSITIVE_FEATURES = Object.freeze(['native-input', 'native-resources', 'native-clipboard-extended']);
+const SENSITIVE_FEATURES = Object.freeze(['native-input', 'native-resources', 'native-clipboard-extended', 'native-file-transfer']);
 function qualificationFeatures(value = '') {
   if (typeof value !== 'string') throw Error('Invalid qualification feature selection');
   const features = value === '' ? [] : value.split(',');
-  if (features.length > 3 || new Set(features).size !== features.length ||
-      (features.includes('native-clipboard-extended') && !features.includes('native-resources')) ||
+  if (features.length > 4 || new Set(features).size !== features.length ||
+      ((features.includes('native-clipboard-extended') || features.includes('native-file-transfer')) && !features.includes('native-resources')) ||
       features.some(value => !SENSITIVE_FEATURES.includes(value))) throw Error('Invalid qualification feature selection');
   return Object.freeze([...features].sort());
 }
@@ -25,12 +25,15 @@ function verifyBuildPolicy(policy, qualification, features = []) {
     'compiledNativeInput', 'compiledNativeResources'];
   const extended = features.includes('native-clipboard-extended');
   if (extended) fields.push('compiledClipboardExtended');
+  const files = features.includes('native-file-transfer');
+  if (files) fields.push('compiledFileTransfer');
   if (!policy || Object.keys(policy).sort().join(',') !== fields.sort().join(',') ||
       policy.protocol !== 'palisade.assist.build' || policy.version !== 1 ||
       policy.origin !== (qualification?.origin || 'https://palisade.onyxops.org') ||
       policy.namespace !== (qualification?.namespace || null) || policy.issuerFingerprint !== (qualification?.issuerFingerprint || null) ||
       policy.nativeInput !== false || policy.localYield !== false ||
       (extended && policy.compiledClipboardExtended !== true) ||
+      (files && policy.compiledFileTransfer !== true) ||
       policy.compiledNativeInput !== features.includes('native-input') ||
       policy.compiledNativeResources !== features.includes('native-resources')) throw Error('Assist compiled policy mismatch');
   return Object.freeze({ ...policy });

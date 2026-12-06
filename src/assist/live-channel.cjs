@@ -99,20 +99,30 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
       const value = result.answer;
       if (value?.outcome === 'error') return privatePeer.answer(value, 'text');
       if (!exact(value, ['outcome', 'result']) || value.outcome !== 'ok') return false;
-      if (['verify-send', 'image-chunk', 'image-cancel', 'image-verify-frame'].includes(entry.operation.action)) return exact(value.result, []);
-      if (entry.operation.action === 'image-send') return exact(value.result, ['packet', 'transfer']) &&
+      if (['verify-send', 'image-chunk', 'image-cancel', 'image-verify-frame', 'file-verify', 'file-verify-frame'].includes(entry.operation.action)) return exact(value.result, []);
+      if (['image-send', 'file-send', 'file-dequeue', 'file-resume'].includes(entry.operation.action)) return exact(value.result, ['packet', 'transfer']) &&
         typeof value.result.packet === 'string' && Buffer.byteLength(value.result.packet) <= 2048 &&
         typeof value.result.transfer === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(value.result.transfer);
       if (entry.operation.action === 'image-peer') return exact(value.result, ['accepted', 'receipt']) &&
         typeof value.result.accepted === 'boolean' &&
         [null, 'verified', 'saved', 'integrity-failure', 'rejected', 'cancelled'].includes(value.result.receipt);
+      if (['file-queue', 'file-drop', 'file-interrupt'].includes(entry.operation.action)) return exact(value.result, ['transfers']) &&
+        Array.isArray(value.result.transfers) && (entry.operation.action === 'file-interrupt' || value.result.transfers.length > 0) && value.result.transfers.length <= 32 &&
+        new Set(value.result.transfers).size === value.result.transfers.length &&
+        value.result.transfers.every(id => typeof id === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(id));
+      if (['file-cancel', 'file-chunk'].includes(entry.operation.action)) return exact(value.result, ['packet']) &&
+        (value.result.packet === null || typeof value.result.packet === 'string' && Buffer.byteLength(value.result.packet) <= 2048);
+      if (['file-peer', 'file-save'].includes(entry.operation.action)) return (exact(value.result, ['packet', 'state']) || exact(value.result, ['packet', 'state', 'offset']) &&
+         Number.isSafeInteger(value.result.offset) && value.result.offset >= 0 && value.result.offset <= 256 * 1024 * 1024) &&
+        (value.result.packet === null || typeof value.result.packet === 'string' && Buffer.byteLength(value.result.packet) <= 2048) &&
+        ['receiving', 'sending', 'verified', 'saved', 'rejected', 'cancelled', 'integrity-failure'].includes(value.result.state);
       if (entry.operation.action === 'sync-on') return exact(value.result, ['capability']) &&
         ['clipboard_to_guest', 'clipboard_to_host'].includes(value.result.capability);
       if (entry.operation.action === 'sync-peer') return exact(value.result, []);
       if (['sync-poll', 'sync-off-packet'].includes(entry.operation.action)) return exact(value.result, ['packet']) &&
         (value.result.packet === null || typeof value.result.packet === 'string' &&
           value.result.packet.length <= 16384 && Buffer.byteLength(value.result.packet) <= 65536);
-      if (entry.operation.action === 'image-next') return exact(value.result, ['packet', 'frame']) &&
+      if (['image-next', 'file-next'].includes(entry.operation.action)) return exact(value.result, ['packet', 'frame']) &&
         (value.result.frame === null && typeof value.result.packet === 'string' && Buffer.byteLength(value.result.packet) <= 2048 ||
           value.result.packet === null && typeof value.result.frame === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test(value.result.frame) &&
           value.result.frame.length <= 43700 && Buffer.from(value.result.frame, 'base64').length >= 5 &&
@@ -267,11 +277,12 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
         const keys = operation?.action === 'send' ? ['action', 'grantId', 'version'] : ['action', 'text'];
         if (!privatePeer.operation({ action: 'check', session, attempt }) || !Number.isInteger(document) || document < 0 || document >= 0xffffffff || revoked ||
             !exact(operation, keys) || !['send', 'receive', 'verify-send', 'image-offer', 'image-chunk', 'image-finish', 'image-cancel',
-              'image-send', 'image-peer', 'image-next', 'image-verify-frame', 'image-local-cancel', 'sync-on', 'sync-peer', 'sync-poll', 'sync-off-packet'].includes(operation.action) ||
+              'image-send', 'image-peer', 'image-next', 'image-verify-frame', 'image-local-cancel', 'sync-on', 'sync-peer', 'sync-poll', 'sync-off-packet', 'file-send', 'file-peer', 'file-chunk', 'file-next', 'file-verify',
+              'file-verify-frame', 'file-cancel', 'file-queue', 'file-drop', 'file-dequeue', 'file-save', 'file-interrupt', 'file-resume'].includes(operation.action) ||
             (operation.action === 'send' ? !Number.isInteger(operation.version) || operation.version < 1 || operation.version > 3 ||
               typeof operation.grantId !== 'string' || !/^[A-Za-z0-9_-]{8,128}$/.test(operation.grantId) :
               typeof operation.text !== 'string' || !operation.text ||
-              operation.text.length > (['image-chunk', 'image-verify-frame'].includes(operation.action) ? 45000 : 16384) ||
+              operation.text.length > (['image-chunk', 'image-verify-frame', 'file-chunk', 'file-verify-frame'].includes(operation.action) ? 45000 : 16384) ||
               Buffer.byteLength(operation.text) > 65536)) return Promise.reject(unavailable());
         return send({ type: 'resource-text', session, attempt, operation, document }, nativeProtocol.NATIVE_LIMITS.requestTimeoutMs, false, requestSignal).then(reply => {
           if (reply.answer.outcome === 'error') throw new nativeProtocol.NativeBridgeError(reply.answer.code);

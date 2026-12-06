@@ -80,6 +80,9 @@ fn run() -> Result<(), &'static str> {
         if cfg!(feature = "native-clipboard-extended") {
             value["compiledClipboardExtended"] = true.into();
         }
+        if cfg!(feature = "native-file-transfer") {
+            value["compiledFileTransfer"] = true.into();
+        }
         return writeln!(std::io::stdout().lock(), "{value}").map_err(|_| "build-info-output");
     }
     if args.len() == 4 && ["--tree-endpoint", "--tree-endpoint-probe"].contains(&args[0].as_str()) {

@@ -857,3 +857,115 @@ fn session_stop_preserves_sibling_files_and_global_stop_refuses_before_gate_lock
             .is_err()
     );
 }
+
+#[test]
+fn retained_source_can_rewind_only_its_held_file_and_cannot_renew_expired_or_foreign_grant() {
+    let f = Fixture::new();
+    let request = f
+        .files
+        .request_send(SEND, "transfer_resume_fixture")
+        .unwrap();
+    let selected = f.selected_send(&request, &f.source()).unwrap();
+    assert_eq!(
+        f.files
+            .read_bounded(&request, &selected.handle, 0, 4)
+            .unwrap(),
+        &BYTES[..4]
+    );
+    let wrong = f
+        .files
+        .state
+        .authority
+        .grant(RECEIVE, "file_to_host")
+        .unwrap();
+    assert_eq!(
+        f.files.renew_request(
+            &request,
+            "transfer_foreign",
+            Box::new(move || Ok(wrong.clone())),
+            Duration::from_secs(600)
+        ),
+        Err("binding-mismatch")
+    );
+    let grant = f
+        .files
+        .state
+        .authority
+        .grant(SEND, "file_to_guest")
+        .unwrap();
+    let retained = grant.clone();
+    f.files
+        .renew_request(
+            &request,
+            "transfer_resume_new",
+            Box::new(move || Ok(retained.clone())),
+            Duration::from_secs(600),
+        )
+        .unwrap();
+    assert!(
+        f.files
+            .seek_send(&request, &selected.handle, selected.metadata.size + 1)
+            .is_err()
+    );
+    f.files.seek_send(&request, &selected.handle, 0).unwrap();
+    assert_eq!(
+        f.files
+            .read_bounded(&request, &selected.handle, 0, 4)
+            .unwrap(),
+        &BYTES[..4]
+    );
+    *request.operation.until.lock().unwrap() = Instant::now();
+    assert!(
+        f.files
+            .renew_request(
+                &request,
+                "transfer_resume_late",
+                Box::new(move || Ok(grant.clone())),
+                Duration::from_secs(600)
+            )
+            .is_err()
+    );
+    wait_until(|| f.empty());
+}
+
+#[test]
+fn retained_receive_stage_is_verified_from_its_original_bytes_after_authority_recheck() {
+    let f = Fixture::new();
+    let request = f
+        .files
+        .request_receive(RECEIVE, "transfer_resume_receive", metadata())
+        .unwrap();
+    let selected = f
+        .selected_receive(&request, &f.root.join("resumed.txt"))
+        .unwrap();
+    f.files
+        .write(&request, &selected.handle, 0, &BYTES[..4])
+        .unwrap();
+    let grant = f
+        .files
+        .state
+        .authority
+        .grant(RECEIVE, "file_to_host")
+        .unwrap();
+    f.files
+        .renew_request(
+            &request,
+            "transfer_receive_new",
+            Box::new(move || Ok(grant.clone())),
+            Duration::from_secs(600),
+        )
+        .unwrap();
+    f.files
+        .write(&request, &selected.handle, 4, &BYTES[4..])
+        .unwrap();
+    assert_eq!(
+        f.files
+            .verify_receive(&request, &selected.handle)
+            .unwrap()
+            .sha256,
+        metadata().sha256
+    );
+    assert!(!f.root.join("resumed.txt").exists());
+    assert!(f.files.cancel_named("transfer_receive_new"));
+    wait_until(|| f.empty());
+}

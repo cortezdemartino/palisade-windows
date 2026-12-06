@@ -216,7 +216,7 @@ function installNativeBridge(
     try {
       const ext = isExtension(entry.request.op) || resourceVersion !== null;
       const eventVersion = resourceVersion ?? (ext ? entry.request.v : 1);
-      if (resourceVersion && payload.event === 'resource.status' && resourceVersion >= 2) payload = { ...payload, resumable: false };
+      if (resourceVersion && payload.event === 'resource.status' && resourceVersion >= 2) payload = { ...payload, resumable: payload.resumable === true };
       const message = JSON.stringify({
         ...payload,
         p: ext ? extension.EXT_PROTOCOL : protocol.NATIVE_PROTOCOL,

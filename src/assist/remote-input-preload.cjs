@@ -65,6 +65,9 @@
         !Array.isArray(ice.iceServers) || ice.iceServers.length > 8 || !['all', 'relay'].includes(ice.iceTransportPolicy)) throw Error('ICE refused');
     peer = new RTCPeerConnection({ certificates: [certificate], iceServers: ice.iceServers, iceTransportPolicy: ice.iceTransportPolicy, bundlePolicy: 'max-bundle' });
     peer.onconnectionstatechange = () => {
+      if (['disconnected', 'failed'].includes(peer?.connectionState) && verified && admitted) {
+        send({ type: 'authenticated-network-loss' });
+      }
       if (['disconnected', 'failed', 'closed'].includes(peer?.connectionState)) stop();
     };
     peer.ontrack = stop;
@@ -132,7 +135,7 @@
       admitted = true;
     } else if (message.type === 'send-resource') {
       const size = typeof message.text === 'string' && message.text.length <= 16384 ? encoder.encode(message.text).byteLength :
-        message.lane === 'clipboard' && message.text instanceof Uint8Array && message.text.byteLength <= 32772 &&
+        ['clipboard', 'file'].includes(message.lane) && message.text instanceof Uint8Array && message.text.byteLength <= 32772 &&
         message.text.byteLength >= 5 ? message.text.byteLength : 0;
       if (!exact(message, ['id', 'lane', 'text']) || !Number.isInteger(message.id) || message.id < 1 ||
           message.id > 0xffffffff || !admitted || !verified || !resourceChannels.includes(message.lane) ||
@@ -140,7 +143,18 @@
           peer?.connectionState !== 'connected' || peer.sctp?.transport?.state !== 'connected') { stop(); return; }
       const destination = channels.get(message.lane);
       if (destination?.readyState !== 'open' || destination.bufferedAmount + size > 1024 * 1024) { stop(); return; }
-      try { destination.send(message.text); send({ type: 'ack', id: message.id }); } catch { stop(); }
+      try {
+        destination.send(message.text);
+        if (message.lane === 'file' && destination.bufferedAmount > 256 * 1024) {
+          const drained = () => {
+            destination.removeEventListener('bufferedamountlow', drained);
+            send({ type: 'ack', id: message.id });
+          };
+          destination.bufferedAmountLowThreshold = 256 * 1024;
+          destination.addEventListener('bufferedamountlow', drained);
+          if (destination.bufferedAmount <= 256 * 1024) drained();
+        } else send({ type: 'ack', id: message.id });
+      } catch { stop(); }
     } else if (message.type === 'fence-input') {
       if (!exact(message, [])) { stop(); return; }
       input = false; // Leave the association and independent resource channels alive.

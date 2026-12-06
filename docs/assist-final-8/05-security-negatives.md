@@ -1,0 +1,3 @@
+# File security negatives
+
+Unit tests cover frozen control field shape, packet direction and sequence gates, invalid metadata, junction and replacement races, immutable sources, wrong operation identity, quota lifetime, digest mismatch, final-save collision, expiry, exact cancellation and private staging cleanup. Synthetic lane tests cover queue advancement, chunk fragmentation, verified versus saved ordering, cancellation during Save and explicit resume dispatch. Existing process probes cover native custody and urgent Stop without authorization. Real authenticated transfer under adversarial conditions needs disposable qualification.

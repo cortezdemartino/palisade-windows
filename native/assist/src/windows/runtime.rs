@@ -117,6 +117,7 @@ impl RuntimeRevoker {
 }
 mod clipboard_image;
 mod clipboard_sync;
+mod file_wire;
 pub struct StreamRuntime {
     generation: String,
     peer: Arc<Mutex<Option<OwnedPeer>>>,
@@ -141,6 +142,7 @@ pub struct StreamRuntime {
     image: Option<clipboard_image::Incoming>,
     image_reply: Option<clipboard_image::Reply>,
     image_out: Option<clipboard_image::Outgoing>,
+    file_wire: file_wire::Files,
     sync: Arc<clipboard_sync::Registry>,
 }
 struct OwnedPeer {
@@ -225,6 +227,7 @@ impl PeerRevoker {
 /// an already authenticated peer's health checks and packet admission.
 #[derive(Clone)]
 pub(crate) struct PeerRuntime {
+    file_cancel: Option<std::sync::Weak<SessionFiles>>,
     sync: Arc<clipboard_sync::Registry>,
     generation: String,
     input_revoker: InputRevoker,
@@ -795,6 +798,7 @@ impl StreamRuntime {
             image: None,
             image_reply: None,
             image_out: None,
+            file_wire: Default::default(),
             sync: Arc::new(clipboard_sync::Registry::default()),
         })
     }
@@ -838,6 +842,7 @@ impl StreamRuntime {
     }
     pub(crate) fn peer_handle(&self) -> Result<PeerRuntime, &'static str> {
         Ok(PeerRuntime {
+            file_cancel: self.files.as_ref().map(Arc::downgrade),
             sync: self.sync.clone(),
             generation: self.generation.clone(),
             input_revoker: self.revoker().input_revoker(),
@@ -1105,6 +1110,7 @@ impl StreamRuntime {
     }
     pub(crate) fn harvest_prompts(&mut self) {
         self.expire_clipboard_image();
+        self.expire_files();
         self.sync.harvest();
         self.cleanup_failed |= self.sync.cleanup_failed();
         let mut completed = Vec::new();
@@ -1162,6 +1168,9 @@ impl StreamRuntime {
         }
         self.files.clone().ok_or("native-resources-disabled")
     }
+    pub(crate) fn disable_file_wire(&mut self) {
+        self.file_wire = Default::default();
+    }
     pub(crate) fn clipboard_text(
         &mut self,
         attempt: &str,
@@ -1173,6 +1182,19 @@ impl StreamRuntime {
         }
         use crate::resource::TextOperation::*;
         match &operation {
+            FileDrop { text } => return self.file_queue(attempt, text, cancel, true),
+            FileQueue { text } => return self.file_queue(attempt, text, cancel, false),
+            FileDequeue { text } => return self.file_dequeue(attempt, text, cancel),
+            FileSave { text } => return self.file_save(attempt, text, cancel),
+            FileInterrupt { .. } => return self.file_interrupt(attempt, cancel),
+            FileResume { text } => return self.file_resume(attempt, text, cancel),
+            FileSend { text } => return self.file_send(attempt, text, cancel),
+            FilePeer { text } => return self.file_peer(attempt, text, cancel),
+            FileChunk { text } => return self.file_chunk(attempt, text),
+            FileNext { text } => return self.file_next(attempt, text),
+            FileVerify { text } => return self.file_verify(attempt, text, false),
+            FileVerifyFrame { text } => return self.file_verify(attempt, text, true),
+            FileCancel { text } => return self.file_cancel(attempt, text),
             SyncOn { text } => return self.enable_clipboard_sync(attempt, text, cancel),
             SyncPoll { text } => return self.poll_clipboard_sync(attempt, text, cancel),
             SyncPeer { text } => return self.clipboard_sync_peer(attempt, text),
@@ -1434,9 +1456,38 @@ impl StreamRuntime {
     }
 }
 impl PeerRuntime {
+    pub(super) fn cancel_file(&self, id: &str) -> bool {
+        self.file_cancel
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            .is_some_and(|files| files.cancel_named(id))
+    }
     pub(super) fn disable_clipboard_sync(&self, id: &str) -> bool {
         self.sync.disable(id)
     }
+    fn file_retention_authority(
+        &self,
+        expected: &crate::stream::StreamGrant,
+    ) -> Result<crate::stream::StreamGrant, &'static str> {
+        self.peer_live()?;
+        let facts = current_view(&self.facts, &self.expected_track)?;
+        if !facts
+            .current_grants
+            .iter()
+            .any(|grant| grant.canonical() == expected.canonical())
+        {
+            return Err("not-granted");
+        }
+        with_live_gate(&self.gate, &self.stop, |gate| {
+            let current =
+                gate.resource_transport_grant(&expected.grant_id, lease::now()?, Instant::now())?;
+            if current.canonical() != expected.canonical() {
+                return Err("binding-mismatch");
+            }
+            Ok(current)
+        })
+    }
+
     fn resource_authority(
         &self,
         attempt: &str,

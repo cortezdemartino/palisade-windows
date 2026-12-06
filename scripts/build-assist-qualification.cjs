@@ -11,12 +11,13 @@ const { verifyGuardian } = require('../src/assist/guardian.cjs');
 const { verifyBuildPolicy } = require('./build-assist.cjs');
 const root = path.join(__dirname, '..');
 function selectedFeatures(options = []) {
-  if (!Array.isArray(options) || options.length > 3 || new Set(options).size !== options.length ||
-      options.some(value => !['--native-input', '--clipboard-text', '--clipboard-image-and-sync'].includes(value))) throw Error('Unknown or repeated qualification build option');
+  if (!Array.isArray(options) || options.length > 4 || new Set(options).size !== options.length ||
+      options.some(value => !['--native-input', '--clipboard-text', '--clipboard-image-and-sync', '--file-transfer'].includes(value))) throw Error('Unknown or repeated qualification build option');
   const extended = options.includes('--clipboard-image-and-sync');
+  const files = options.includes('--file-transfer');
   return Object.freeze([...(options.includes('--native-input') ? ['native-input'] : []),
-    ...(options.includes('--clipboard-text') || extended ? ['native-resources'] : []),
-    ...(extended ? ['native-clipboard-extended'] : [])]);
+    ...(options.includes('--clipboard-text') || extended || files ? ['native-resources'] : []),
+    ...(extended ? ['native-clipboard-extended'] : []), ...(files ? ['native-file-transfer'] : [])]);
 }
 function sourceRevision() {
   const settings = { cwd: root, shell: false, windowsHide: true, encoding: 'utf8' };
@@ -78,6 +79,7 @@ async function build(configFile, options = []) {
     record = { format: 'palisade.assist.qualification-build', version: 1, sourceCommit: revision,
       applicationVersion: require('../package.json').version, profile: config,
       requestedCapabilities: { nativeInput: features.includes('native-input'), clipboardText: features.includes('native-resources'),
+        ...(features.includes('native-file-transfer') ? { files: true, multiFile: true, dropSurface: true, fileResume: true } : {}),
         ...(features.includes('native-clipboard-extended') ? { clipboardImage: true, clipboardSync: true } : {}) },
       cargoFeatures: features, ...verified, endpointStarted: false, deviceAccepted: false, releaseApproved: false };
   } finally {

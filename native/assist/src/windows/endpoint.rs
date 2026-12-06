@@ -189,8 +189,19 @@ impl Safety {
                     return Ok(json!({}));
                 }
             }
-            // Resource execution remains unavailable until the native brokers
-            // and bound encrypted channels are connected. No activity is implied.
+            if cfg!(feature = "native-file-transfer")
+                && version >= 2
+                && let crate::extension::Operation::Cancel { session, transfer } = operation
+            {
+                let state = self.0.lock().map_err(|_| Error::Internal)?;
+                let (peer, _) = state
+                    .peers
+                    .get(&(document, session.clone()))
+                    .ok_or(Error::NotActive)?;
+                if peer.cancel_file(transfer) {
+                    return Ok(json!({}));
+                }
+            }
             Err(Error::NotActive)
         })())
     }
@@ -494,6 +505,7 @@ impl Endpoint {
                 if chosen < 2 {
                     for session in self.sessions.values_mut() {
                         session.runtime.disable_extended_clipboard();
+                        session.runtime.disable_file_wire();
                     }
                 }
                 self.safety.0.lock().map_err(|_| Error::Internal)?.extension =
@@ -503,6 +515,18 @@ impl Endpoint {
                 if chosen >= 2 {
                     features = json!({"cleanupEvents":false,"clipboardImage":false,"clipboardSync":false,"clipboardText":false,"dropSurface":false,"fileResume":false,"files":false,"input2":false,"multiFile":false});
                     features["input2"] = self.qualified_input().into();
+                    features["fileResume"] = (self.qualified_clipboard_text()
+                        && cfg!(feature = "native-file-transfer"))
+                    .into();
+                    features["dropSurface"] = (self.qualified_clipboard_text()
+                        && cfg!(feature = "native-file-transfer"))
+                    .into();
+                    features["multiFile"] = (self.qualified_clipboard_text()
+                        && cfg!(feature = "native-file-transfer"))
+                    .into();
+                    features["files"] = (self.qualified_clipboard_text()
+                        && cfg!(feature = "native-file-transfer"))
+                    .into();
                     let extended = self.qualified_clipboard_text()
                         && cfg!(feature = "native-clipboard-extended");
                     features["clipboardImage"] = extended.into();
@@ -957,6 +981,26 @@ impl Endpoint {
             {
                 return Err(Error::UnsupportedVersion);
             }
+            if (version < 2 || !cfg!(feature = "native-file-transfer"))
+                && matches!(
+                    &operation,
+                    crate::resource::TextOperation::FileDrop { .. }
+                        | crate::resource::TextOperation::FileQueue { .. }
+                        | crate::resource::TextOperation::FileDequeue { .. }
+                        | crate::resource::TextOperation::FileSave { .. }
+                        | crate::resource::TextOperation::FileInterrupt { .. }
+                        | crate::resource::TextOperation::FileResume { .. }
+                        | crate::resource::TextOperation::FileSend { .. }
+                        | crate::resource::TextOperation::FilePeer { .. }
+                        | crate::resource::TextOperation::FileChunk { .. }
+                        | crate::resource::TextOperation::FileNext { .. }
+                        | crate::resource::TextOperation::FileVerify { .. }
+                        | crate::resource::TextOperation::FileVerifyFrame { .. }
+                        | crate::resource::TextOperation::FileCancel { .. }
+                )
+            {
+                return Err(Error::UnsupportedVersion);
+            }
             if let crate::resource::TextOperation::Send {
                 version: offered, ..
             } = &operation
@@ -1254,15 +1298,22 @@ impl Drop for Endpoint {
 }
 fn map_runtime_error(error: &'static str) -> Error {
     match error {
+        "transfer-cancelled" => Error::Cancelled,
         "revoked" | "expired" => Error::Stopped,
         "controller-busy"
         | "clipboard-busy"
         | "consent-unavailable"
         | "operation-pending"
         | "consent-pending"
-        | "cleanup-pending" => Error::Busy,
-        "consent-denied" => Error::ConsentDenied,
-        "invalid-clipboard-text" | "clipboard-size-invalid" => Error::InvalidMessage,
+        | "cleanup-pending"
+        | "transfer-busy" => Error::Busy,
+        "consent-denied" | "file-offer-denied" | "file-selection-denied" => Error::ConsentDenied,
+        "invalid-file"
+        | "invalid-chunk"
+        | "invalid-message"
+        | "too-large"
+        | "invalid-clipboard-text"
+        | "clipboard-size-invalid" => Error::InvalidMessage,
         "endpoint-disabled"
         | "native-input-disabled"
         | "native-resources-disabled"

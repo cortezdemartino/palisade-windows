@@ -1,0 +1,3 @@
+# Native drag and drop
+
+In a qualified build with file-to-helper permission, open Drag Files and drop up to 32 local files on the app-owned native window. The shell message supplies candidates. Windows checks ordinary desktop, path binding, type, size and filename, then lists names and sizes in a protected confirmation. Every queued file still needs fresh native confirmation before any payload read and separate recipient acceptance. Shell shortcuts, directories, reparse objects and unsupported filesystems are refused. The hosted page receives no local paths. Physical Explorer drag/drop remains an acceptance case.

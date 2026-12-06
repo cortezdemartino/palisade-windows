@@ -30,6 +30,8 @@ use windows_sys::{
     core::w,
 };
 mod bound;
+mod drop_surface;
+pub(super) use drop_surface::{choose as pick_drop_queue, summarize as summarize_drop_queue};
 mod receive;
 pub use bound::{FileRequest, FileRevoker, FileSelection, SessionFiles};
 const FILE_LIMIT: u64 = 1024 * 1024 * 1024;
@@ -331,6 +333,8 @@ impl FileStore {
     }
     pub fn select_send(
         &mut self,
+        selected: Option<&Path>,
+        ceiling: u64,
         operation: Arc<AtomicBool>,
         authority: crate::cancellation::SessionStop,
         mut authorize: impl FnMut() -> Result<(), &'static str>,
@@ -350,21 +354,26 @@ impl FileStore {
             authorize()
         };
         check()?;
-        let path = dialog(false, None, &cancellation)?.ok_or("transfer-cancelled")?;
+        let path = match selected {
+            Some(path) => path.to_owned(),
+            None => dialog(false, None, &cancellation)?.ok_or("transfer-cancelled")?,
+        };
         self.live()?;
         check()?;
-        // A common-dialog FileOK can be queued or synthetic. A separate,
-        // app-owned fresh physical decision must precede any selected file read.
-        if !super::consent::confirm_selected_file(
-            &path,
-            false,
-            cancellation.operation.clone(),
-            cancellation.authority.clone(),
-        )? {
-            return Err("file-selection-denied");
-        }
-        check()?;
-        self.open_send(&path, &mut check)
+        // Hold the exact source before final approval. No payload bytes are
+        // read until a fresh physical action approves that held selection.
+        self.open_send_limited(&path, ceiling, &mut check, || {
+            if super::consent::confirm_selected_file(
+                &path,
+                false,
+                cancellation.operation.clone(),
+                cancellation.authority.clone(),
+            )? {
+                Ok(())
+            } else {
+                Err("file-selection-denied")
+            }
+        })
     }
     pub fn select_receive(
         &mut self,
@@ -416,6 +425,22 @@ impl FileStore {
         let token = identifier()?;
         let path = root.join(format!(".palisade-receive-{token}.partial"));
         let parent = ParentGuard::open(&path)?;
+        let mut space = 0u64;
+        let volume = wide(root);
+        // Availability can change during the stream; each staging write still
+        // observes the real result and drops its private file on failure.
+        if unsafe {
+            GetDiskFreeSpaceExW(
+                volume.as_ptr(),
+                &mut space,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            )
+        } == 0
+            || space < metadata.size
+        {
+            return Err("destination-space");
+        }
         let temporary = parent.destination(path.file_name().ok_or("invalid-file")?)?;
         authorize()?;
         self.live()?;
@@ -438,10 +463,20 @@ impl FileStore {
         Ok(token)
     }
 
+    #[cfg(test)]
     fn open_send(
         &mut self,
         path: &Path,
         authorize: &mut impl FnMut() -> Result<(), &'static str>,
+    ) -> Result<(String, Metadata), &'static str> {
+        self.open_send_limited(path, FILE_LIMIT, authorize, || Ok(()))
+    }
+    fn open_send_limited(
+        &mut self,
+        path: &Path,
+        ceiling: u64,
+        authorize: &mut impl FnMut() -> Result<(), &'static str>,
+        confirm_held: impl FnOnce() -> Result<(), &'static str>,
     ) -> Result<(String, Metadata), &'static str> {
         self.live()?;
         authorize()?;
@@ -465,10 +500,15 @@ impl FileStore {
         let stat = file.metadata().map_err(|_| "source-unavailable")?;
         if !stat.is_file()
             || stat.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || stat.len() > FILE_LIMIT
+            || stat.len() > ceiling.min(FILE_LIMIT)
         {
             return Err("invalid-file");
         }
+        authorize()?;
+        confirm_held()?;
+        authorize()?;
+        self.live()?;
+        parent.verify_file(&file, path.file_name().ok_or("invalid-file")?)?;
         // Failed and cancelled attempts remain charged to the session quota.
         self.charge(stat.len())?;
         let mut hash = Sha256::new();
@@ -555,22 +595,54 @@ impl FileStore {
         );
         Ok(token)
     }
+    #[cfg(test)]
     pub fn read(
         &mut self,
         token: &str,
         offset: u64,
+        authorize: impl FnMut() -> Result<(), &'static str>,
+    ) -> Result<Vec<u8>, &'static str> {
+        self.read_bounded(token, offset, 65536, authorize)
+    }
+    fn read_bounded(
+        &mut self,
+        token: &str,
+        offset: u64,
+        limit: usize,
         mut authorize: impl FnMut() -> Result<(), &'static str>,
     ) -> Result<Vec<u8>, &'static str> {
-        let result = self.read_inner(token, offset, &mut authorize);
+        if !(1..=65536).contains(&limit) {
+            return Err("invalid-chunk");
+        }
+        let result = self.read_inner(token, offset, limit, &mut authorize);
         if result.is_err() {
             self.cancel(token);
         }
         result
     }
+    fn seek_send(&mut self, token: &str, offset: u64) -> Result<(), &'static str> {
+        let Some(Transfer::Send {
+            file,
+            metadata,
+            offset: position,
+            ..
+        }) = self.transfers.get_mut(token)
+        else {
+            return Err("transfer-not-found");
+        };
+        if offset > metadata.size {
+            return Err("invalid-chunk");
+        }
+        file.seek(SeekFrom::Start(offset))
+            .map_err(|_| "source-read")?;
+        *position = offset;
+        Ok(())
+    }
     fn read_inner(
         &mut self,
         token: &str,
         offset: u64,
+        limit: usize,
         mut authorize: impl FnMut() -> Result<(), &'static str>,
     ) -> Result<Vec<u8>, &'static str> {
         self.live()?;
@@ -587,13 +659,14 @@ impl FileStore {
         if *position != offset {
             return Err("transfer-replay");
         };
-        let mut bytes = vec![0u8; 65536];
-        let count = file.read(&mut bytes).map_err(|_| "source-read")?;
-        if position.saturating_add(count as u64) > metadata.size {
-            return Err("source-changed");
-        };
+        let remaining = metadata
+            .size
+            .checked_sub(*position)
+            .ok_or("source-changed")?;
+        let count = remaining.min(limit as u64) as usize;
+        let mut bytes = vec![0u8; count];
+        file.read_exact(&mut bytes).map_err(|_| "source-read")?;
         *position += count as u64;
-        bytes.truncate(count);
         authorize()?;
         self.live()?;
         Ok(bytes)
@@ -956,6 +1029,17 @@ fn dialog(
     default_name: Option<&str>,
     cancel: &Cancellation,
 ) -> Result<Option<PathBuf>, &'static str> {
+    Ok(dialog_paths(save, default_name, cancel, false)?
+        .into_iter()
+        .next())
+}
+
+fn dialog_paths(
+    save: bool,
+    default_name: Option<&str>,
+    cancel: &Cancellation,
+    multiple: bool,
+) -> Result<Vec<PathBuf>, &'static str> {
     cancel.live()?;
     if cfg!(test) {
         return Err("file-test-ui-disabled");
@@ -989,7 +1073,7 @@ fn dialog(
             | if save {
                 OFN_NOREADONLYRETURN
             } else {
-                OFN_FILEMUSTEXIST
+                OFN_FILEMUSTEXIST | if multiple { OFN_ALLOWMULTISELECT } else { 0 }
             };
         request.lCustData = (cancel as *const Cancellation) as isize;
         request.lpfnHook = Some(dialog_hook);
@@ -1001,16 +1085,65 @@ fn dialog(
         cancel.live()?;
         if result == 0 {
             return if CommDlgExtendedError() == 0 {
-                Ok(None)
+                Ok(Vec::new())
             } else {
                 Err("file-dialog-failed")
             };
         }
-        let length = buffer.iter().position(|&c| c == 0).ok_or("invalid-path")?;
-        Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(
-            &buffer[..length],
-        ))))
+        decode_selection(&buffer, multiple)
     }
+}
+
+fn decode_selection(buffer: &[u16], multiple: bool) -> Result<Vec<PathBuf>, &'static str> {
+    let end = buffer
+        .iter()
+        .position(|&unit| unit == 0)
+        .ok_or("invalid-path")?;
+    if end == 0 {
+        return Err("invalid-path");
+    }
+    let base = PathBuf::from(std::ffi::OsString::from_wide(&buffer[..end]));
+    if !multiple || buffer.get(end + 1) == Some(&0) {
+        return Ok(vec![base]);
+    }
+    let mut paths = Vec::new();
+    let mut next = &buffer[end + 1..];
+    loop {
+        let end = next
+            .iter()
+            .position(|&unit| unit == 0)
+            .ok_or("invalid-path")?;
+        if end == 0 {
+            break;
+        }
+        let name = std::ffi::OsString::from_wide(&next[..end]);
+        let mut components = Path::new(&name).components();
+        if !matches!(components.next(), Some(Component::Normal(component)) if component == name)
+            || components.next().is_some()
+            || paths.len() >= 32
+        {
+            return Err("invalid-file");
+        }
+        paths.push(base.join(name));
+        next = &next[end + 1..];
+    }
+    Ok(paths)
+}
+
+pub(super) fn pick_file_queue(
+    shutdown: crate::cancellation::SessionStop,
+    cancel: Arc<AtomicBool>,
+) -> Result<Vec<PathBuf>, &'static str> {
+    dialog_paths(
+        false,
+        None,
+        &Cancellation {
+            session: Arc::new(AtomicBool::new(false)),
+            operation: cancel,
+            authority: shutdown,
+        },
+        true,
+    )
 }
 
 #[cfg(test)]

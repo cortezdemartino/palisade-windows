@@ -1358,6 +1358,34 @@ impl SessionGate {
                 .is_some_and(|current| Arc::ptr_eq(current, peer))
     }
 
+    pub(crate) fn file_control_sequence(
+        &mut self,
+        grant: &StreamGrant,
+        peer: &Arc<AtomicBool>,
+        inbound: Option<u64>,
+        now: u64,
+        instant: Instant,
+    ) -> Result<u64, &'static str> {
+        if !self.current_resource_peer(peer)
+            || !matches!(grant.capability.as_str(), "file_to_host" | "file_to_guest")
+            || self
+                .resource_transport_grant(&grant.grant_id, now, instant)?
+                .canonical()
+                != grant.canonical()
+        {
+            return Err("binding-mismatch");
+        }
+        if let Some(sequence) = inbound {
+            if sequence > 9_007_199_254_740_991 {
+                return Err("invalid-message");
+            }
+            self.check_sequence(&grant.grant_id, sequence, instant, true)?;
+            Ok(sequence)
+        } else {
+            self.allocate_clipboard_sequence(&grant.grant_id)
+        }
+    }
+
     pub(crate) fn receive_clipboard_sequence(
         &mut self,
         (session, grant, generation, sequence): (&str, &str, u64, u64),

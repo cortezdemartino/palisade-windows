@@ -4,6 +4,7 @@
 const { openLiveChannel } = require('./live-channel.cjs');
 const { NativeBridgeError } = require('./native-protocol.cjs');
 const { ExtBridgeError, EXT_ERRORS } = require('./native-extension.cjs');
+const { createFileLane } = require('./file-lane.cjs');
 const { randomBytes } = require('node:crypto');
 const { Buffer } = require('node:buffer');
 const { performance } = require('node:perf_hooks');
@@ -15,6 +16,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
   let ended = false, failed = false, closing = null, document = null;
   let extendedClipboard = null;
   const canReceiveImages = () => captureOptions?.clipboardImageReceive === true || extendedClipboard?.clipboardImage === true;
+  const canTransferFiles = () => extendedClipboard?.files === true;
   const canSyncClipboard = () => captureOptions?.clipboardSync === true || extendedClipboard?.clipboardSync === true;
   const report = text => { try { onStatus(text); } catch {} };
   const imageStatus = (emit, session, progress, state) => {
@@ -39,6 +41,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
   const replacements = new Set();
   function fenceOwnedPeer(session, entry) {
     entry.closed = true;
+    entry.fileLane?.close();
     if (entry.fence) return entry.fence;
     if (!entry.attempt) return Promise.resolve();
     // An old transport can only stop its own native generation. In particular,
@@ -213,12 +216,25 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         if (result.packet) await entry.peer.sendResource('clipboard', result.packet, { signal });
         return result;
       };
+      if (prepared.resourceChannels?.includes('file')) {
+        entry.fileLane = createFileLane({ session: request.session, signal: scope.signal, report,
+          emit: event => scope.emitResource?.(event),
+          native: (action, text, signal) => {
+            current();
+            return channel.resourceText(request.session, entry.attempt, { action, text }, scope.generation, signal);
+          },
+          send: (data, signal) => entry.peer.sendResource('file', data, { signal }) });
+      }
       const peer = await createOwnedInputPeer({ enabled: true, session: request.session,
         helperTransport: prepared.helperTransport, inputProfile: prepared.profile, signal: scope.signal,
         iceConfiguration,
         resourceChannels: prepared.resourceChannels ?? [],
         onResource: async (lane, text) => {
           current();
+          if (lane === 'file' && entry.fileLane) {
+            if (canTransferFiles()) await entry.fileLane.receive(text).catch(() => report('File transfer operation refused'));
+            return;
+          }
           if (lane !== 'clipboard') throw new NativeBridgeError('transport-mismatch');
           if (typeof text !== 'string') {
             if (!canReceiveImages() || !entry.imageIncoming) return;
@@ -324,6 +340,11 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         },
         onResourceSend: async (lane, text, _connectionSignal, requestSignal) => {
           current();
+          if (lane === 'file' && canTransferFiles() && entry.fileLane) {
+            await entry.fileLane.verify(text, requestSignal ?? scope.signal);
+            current();
+            return;
+          }
           if (lane !== 'clipboard') throw new NativeBridgeError('transport-mismatch');
           const operation = typeof text === 'string' ? { action: 'verify-send', text } :
             { action: 'image-verify-frame', text: Buffer.from(text).toString('base64') };
@@ -368,7 +389,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           if (!scope.emit({ event: 'peer.candidate', session: request.session, ...value }))
             throw new NativeBridgeError('stale-operation');
         },
-        onClosed: () => {
+        onClosed: async reason => {
           entry.closed = true; rejectSeal(new NativeBridgeError('stopped'));
           entry.incomingImageCancel?.abort();
           entry.outgoingImageCancel?.abort();
@@ -377,6 +398,15 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
           if (wasCurrent && prepared.profile !== 'resources' && !entry.inputClosed) {
             report('Control revoked; cleanup pending');
             try { scope.emit({ event: 'lifecycle', session: request.session, state: 'suspended', reason: 'error' }); } catch {}
+          }
+          if (wasCurrent && entry.fileLane && canTransferFiles() && reason === 'authenticated-network-loss') {
+            const publish = entry.fileLane.prepareInterruption();
+            if (!entry.inputClosed) void fenceInput(request.session);
+            try {
+              const result = await channel.resourceText(request.session, entry.attempt, { action: 'file-interrupt', text: request.session },
+                scope.generation, AbortSignal.any([scope.signal, AbortSignal.timeout(500)]));
+              publish(result.transfers);
+            } catch { publish([]); }
           }
           if (entry.resources) {
             scope.retire?.();
@@ -438,6 +468,28 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
       const channel = await opening;
       await configured;
       if (ended || failed || scope.signal.aborted) throw new NativeBridgeError('stopped');
+      if (extensionRequest && canTransferFiles() && ['resource.offer-file', 'resource.offer-files', 'resource.drop-surface'].includes(request.op)) {
+        const entry = peers.get(request.session);
+        if (!entry?.peer || entry.closed || !entry.fileLane) throw new ExtBridgeError('not-active');
+        try { return await entry.fileLane.offer(request.grantId, scope.signal, scope.emit,
+          request.op === 'resource.drop-surface' ? 'drop' : request.op === 'resource.offer-files' ? 'multiple' : 'single'); }
+        catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }
+      }
+      if (extensionRequest && canTransferFiles() && request.op === 'resource.resume') {
+        const entry = peers.get(request.session);
+        if (!entry?.peer || entry.closed || !entry.fileLane) throw new ExtBridgeError('not-active');
+        try { return await entry.fileLane.resume(request.transfer, scope.signal, scope.emit); }
+        catch (error) { throw new ExtBridgeError(EXT_ERRORS.includes(error.code) ? error.code : 'internal'); }
+      }
+      if (extensionRequest && request.op === 'resource.cancel' && canTransferFiles()) {
+        const entry = peers.get(request.session);
+        if (entry?.fileLane?.owns(request.transfer)) {
+          const cancelled = entry.fileLane.cancel(request.transfer, scope.signal);
+          await channel.extension(request, scope.generation).catch(() => {});
+          await cancelled;
+          return {};
+        }
+      }
       if (extensionRequest && request.op === 'resource.cancel' && canReceiveImages()) {
         const entry = peers.get(request.session);
         if (entry?.peer && !entry.closed && (entry.imageIncoming === request.transfer || entry.imageOutgoing === request.transfer)) {
@@ -560,6 +612,7 @@ function createNativeRuntime({ lifecycle, binary, manifestFile, probe = false, c
         const result = await channel.extension(request, scope.generation);
         if (request.op === 'ext.hello' && !scope.signal.aborted && !ended) {
           extendedClipboard = result.version >= 2 ? result.features : null;
+          if (!canTransferFiles()) for (const entry of peers.values()) entry.fileLane?.close();
           if (!canSyncClipboard()) {
             for (const entry of peers.values()) {
               for (const id of entry.sync?.keys() ?? []) endSync(entry, id);

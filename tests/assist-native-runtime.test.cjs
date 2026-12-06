@@ -35,6 +35,7 @@ function setup({ enabled = true, clipboardImageReceive = false, clipboardSync = 
   };
   const context = { module: { exports: {} }, AbortController, AbortSignal, setInterval, clearInterval,
     require(name) {
+      if (name === './file-lane.cjs') return require('../src/assist/file-lane.cjs');
       if (name === './live-channel.cjs') return { openLiveChannel: async () => channel };
       if (name === './native-protocol.cjs') return { NativeBridgeError };
       if (name === './native-extension.cjs') return require('../src/assist/native-extension.cjs');

@@ -8,6 +8,7 @@ use crate::{
     windows::{input::ordinary_desktop, lease},
 };
 use serde::Serialize;
+use std::path::Path;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -73,13 +74,17 @@ impl Authority {
         Ok(grant)
     }
 }
+pub(crate) type FileWitness = Box<dyn Fn() -> Result<StreamGrant, &'static str> + Send + Sync>;
+
 struct Operation {
     grant: StreamGrant,
+    witness: Mutex<Option<FileWitness>>,
     direction: Direction,
-    transfer: String,
+    transfer: Mutex<String>,
     metadata: Mutex<Option<Metadata>>,
     token: Mutex<Option<String>>,
     cancel: Arc<AtomicBool>,
+    interrupt: Mutex<Option<Arc<AtomicBool>>>,
     phase: AtomicU8,
     until: Mutex<Instant>,
 }
@@ -107,14 +112,24 @@ impl State {
         let result = (|| {
             if self.closed.load(Ordering::SeqCst)
                 || op.cancel.load(Ordering::SeqCst)
+                || op
+                    .interrupt
+                    .lock()
+                    .map_err(|_| "resource-failed")?
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::SeqCst))
                 || op.phase.load(Ordering::SeqCst) == ENDED
                 || Instant::now() >= *op.until.lock().map_err(|_| "resource-failed")?
             {
                 return Err("transfer-cancelled");
             }
-            let current = self
-                .authority
-                .grant(&op.grant.grant_id, op.direction.capability())?;
+            let witness = op.witness.lock().map_err(|_| "resource-failed")?;
+            let current = match &*witness {
+                Some(witness) => witness()?,
+                None => self
+                    .authority
+                    .grant(&op.grant.grant_id, op.direction.capability())?,
+            };
             if current.canonical() != op.grant.canonical() {
                 return Err("binding-mismatch");
             }
@@ -218,6 +233,13 @@ pub struct FileRequest {
     operation: Arc<Operation>,
 }
 impl FileRequest {
+    pub(crate) fn interrupt_with(&self, flag: Arc<AtomicBool>) {
+        if let Ok(mut interrupt) = self.operation.interrupt.lock() {
+            *interrupt = Some(flag);
+        } else {
+            self.cancel();
+        }
+    }
     pub fn cancel(&self) {
         self.operation.cancel.store(true, Ordering::SeqCst);
     }
@@ -313,6 +335,7 @@ impl SessionFiles {
         grant: &str,
         transfer: &str,
         metadata: Option<Metadata>,
+        witness: Option<FileWitness>,
     ) -> Result<FileRequest, &'static str> {
         if self.state.closed.load(Ordering::SeqCst) || !crate::grant::token(transfer, 8, 128) {
             return Err("invalid-file-request");
@@ -320,7 +343,14 @@ impl SessionFiles {
         if let Some(metadata) = &metadata {
             metadata.validate()?;
         }
-        let grant = self.state.authority.grant(grant, direction.capability())?;
+        let current = match &witness {
+            Some(check) => check()?,
+            None => self.state.authority.grant(grant, direction.capability())?,
+        };
+        if current.grant_id != grant || current.capability != direction.capability() {
+            return Err("binding-mismatch");
+        }
+        self.state.sweep();
         let mut ops = self
             .state
             .operations
@@ -328,17 +358,21 @@ impl SessionFiles {
             .map_err(|_| "resource-failed")?;
         if self.state.closed.load(Ordering::SeqCst)
             || ops.contains_key(&direction)
-            || ops.values().any(|op| op.transfer == transfer)
+            || ops
+                .values()
+                .any(|op| op.transfer.lock().is_ok_and(|id| id.as_str() == transfer))
         {
             return Err("transfer-busy");
         }
         let operation = Arc::new(Operation {
-            grant,
+            grant: current,
+            witness: Mutex::new(witness),
             direction,
-            transfer: transfer.into(),
+            transfer: Mutex::new(transfer.into()),
             metadata: Mutex::new(metadata),
             token: Mutex::new(None),
             cancel: Arc::new(AtomicBool::new(false)),
+            interrupt: Mutex::new(None),
             phase: AtomicU8::new(PENDING),
             until: Mutex::new(Instant::now() + Duration::from_secs(60)),
         });
@@ -349,7 +383,7 @@ impl SessionFiles {
         })
     }
     pub fn request_send(&self, grant: &str, transfer: &str) -> Result<FileRequest, &'static str> {
-        self.begin(Direction::Send, grant, transfer, None)
+        self.begin(Direction::Send, grant, transfer, None, None)
     }
     pub fn request_receive(
         &self,
@@ -357,7 +391,74 @@ impl SessionFiles {
         transfer: &str,
         metadata: Metadata,
     ) -> Result<FileRequest, &'static str> {
-        self.begin(Direction::Receive, grant, transfer, Some(metadata))
+        self.begin(Direction::Receive, grant, transfer, Some(metadata), None)
+    }
+    pub(crate) fn request_peer_file(
+        &self,
+        grant: &str,
+        transfer: &str,
+        metadata: Option<Metadata>,
+        witness: FileWitness,
+    ) -> Result<FileRequest, &'static str> {
+        let direction = if metadata.is_some() {
+            Direction::Receive
+        } else {
+            Direction::Send
+        };
+        self.begin(direction, grant, transfer, metadata, Some(witness))
+    }
+    pub(crate) fn cancel_named(&self, transfer: &str) -> bool {
+        self.state.operations.try_lock().is_ok_and(|operations| {
+            operations.values().any(|operation| {
+                if !operation
+                    .transfer
+                    .try_lock()
+                    .is_ok_and(|id| id.as_str() == transfer)
+                {
+                    return false;
+                }
+                operation.cancel.store(true, Ordering::SeqCst);
+                true
+            })
+        })
+    }
+    pub(crate) fn renew_request(
+        &self,
+        request: &FileRequest,
+        transfer: &str,
+        witness: FileWitness,
+        duration: Duration,
+    ) -> Result<(), &'static str> {
+        let operation = self.owned(request, request.operation.direction, None)?;
+        if operation.phase.load(Ordering::SeqCst) != ACTIVE
+            || witness()?.canonical() != operation.grant.canonical()
+        {
+            return Err("binding-mismatch");
+        }
+        *operation.witness.lock().map_err(|_| "resource-failed")? = Some(witness);
+        *operation.transfer.lock().map_err(|_| "resource-failed")? = transfer.into();
+        *operation.until.lock().map_err(|_| "resource-failed")? = Instant::now() + duration;
+        self.state.check(operation)
+    }
+    pub(crate) fn seek_send(
+        &self,
+        request: &FileRequest,
+        token: &str,
+        offset: u64,
+    ) -> Result<(), &'static str> {
+        let operation = self.owned(request, Direction::Send, Some(token))?;
+        let mut store = self
+            .state
+            .store(Direction::Send)
+            .lock()
+            .map_err(|_| "resource-failed")?;
+        self.state.check(operation)?;
+        store.seek_send(token, offset)?;
+        self.state.check(operation)
+    }
+    pub(crate) fn check_request(&self, request: &FileRequest) -> Result<(), &'static str> {
+        self.owned(request, request.operation.direction, None)
+            .map(|_| ())
     }
     fn owned<'a>(
         &self,
@@ -410,10 +511,11 @@ impl SessionFiles {
                 .clone()
                 .ok_or("invalid-file-offer")?;
             metadata.validate()?;
+            let transfer = op.transfer.lock().map_err(|_| "resource-failed")?.clone();
             #[cfg(not(test))]
             let confirmed = consent::confirm_file(
                 &op.grant,
-                &op.transfer,
+                &transfer,
                 &metadata,
                 op.cancel.clone(),
                 self.state.authority.stop.clone(),
@@ -423,7 +525,7 @@ impl SessionFiles {
                 Some(decision) => decision,
                 None => consent::confirm_file(
                     &op.grant,
-                    &op.transfer,
+                    &transfer,
                     &metadata,
                     op.cancel.clone(),
                     self.state.authority.stop.clone(),
@@ -463,11 +565,28 @@ impl SessionFiles {
         })
     }
     pub fn select(&self, request: &FileRequest) -> Result<FileSelection, &'static str> {
+        self.select_chosen(request, None)
+    }
+    pub(crate) fn select_chosen(
+        &self,
+        request: &FileRequest,
+        selected: Option<&Path>,
+    ) -> Result<FileSelection, &'static str> {
         self.select_with(request, |store, op| match op.direction {
             Direction::Send => {
-                store.select_send(op.cancel.clone(), self.state.authority.stop.clone(), || {
-                    self.state.check(op)
-                })
+                let peer_bound = op.witness.lock().map_err(|_| "resource-failed")?.is_some();
+                let ceiling = if peer_bound {
+                    256 * 1024 * 1024
+                } else {
+                    super::FILE_LIMIT
+                };
+                store.select_send(
+                    selected,
+                    ceiling,
+                    op.cancel.clone(),
+                    self.state.authority.stop.clone(),
+                    || self.state.check(op),
+                )
             }
             Direction::Receive => {
                 let metadata = op
@@ -496,13 +615,22 @@ impl SessionFiles {
         token: &str,
         offset: u64,
     ) -> Result<Vec<u8>, &'static str> {
+        self.read_bounded(request, token, offset, 65536)
+    }
+    pub(crate) fn read_bounded(
+        &self,
+        request: &FileRequest,
+        token: &str,
+        offset: u64,
+        limit: usize,
+    ) -> Result<Vec<u8>, &'static str> {
         let op = self.owned(request, Direction::Send, Some(token))?;
         let result = self
             .state
             .store(Direction::Send)
             .lock()
             .map_err(|_| "resource-failed")?
-            .read(token, offset, || self.state.check(op));
+            .read_bounded(token, offset, limit, || self.state.check(op));
         if result.is_err() {
             self.failed(op);
         } else {

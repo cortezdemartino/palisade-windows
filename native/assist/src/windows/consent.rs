@@ -519,6 +519,59 @@ pub(crate) fn confirm_clipboard(
         )
     })
 }
+pub(super) fn confirm_file_resume(
+    grant: &crate::stream::StreamGrant,
+    file: &super::files::Metadata,
+    bytes: u64,
+    cancel: Arc<AtomicBool>,
+    session_stop: crate::cancellation::SessionStop,
+) -> Result<bool, &'static str> {
+    if cfg!(test) || !cfg!(feature = "native-file-transfer") {
+        return Err("native-resources-disabled");
+    }
+    file.validate()?;
+    if !safe_identity(&grant.helper_account) || !safe_identity(&grant.helper_device) {
+        return Err("unsafe-identity");
+    }
+    let detail = format!(
+        "Resume this file with {} on device {}?\r\n{} ({} bytes)\r\n{} bytes held before the connection was lost.",
+        grant.helper_account, grant.helper_device, file.name, file.size, bytes
+    );
+    let context = Context {
+        cancel,
+        session_stop: Some(session_stop),
+        input_stop: None,
+        result: Arc::new(Mutex::new(None)),
+        until: Instant::now() + Duration::from_secs(60),
+        alive: Cell::new(false),
+        approval: Cell::new(ApprovalGesture::default()),
+    };
+    Ok(unsafe { show_labeled(&context, &detail, "Resume this file", "Discard") })
+}
+
+pub(super) fn confirm_dropped_files(
+    summary: &str,
+    cancel: Arc<AtomicBool>,
+    session_stop: crate::cancellation::SessionStop,
+) -> Result<bool, &'static str> {
+    if cfg!(test) || !cfg!(feature = "native-file-transfer") {
+        return Err("native-resources-disabled");
+    }
+    let context = Context {
+        cancel,
+        session_stop: Some(session_stop),
+        input_stop: None,
+        result: Arc::new(Mutex::new(None)),
+        until: Instant::now() + Duration::from_secs(60),
+        alive: Cell::new(false),
+        approval: Cell::new(ApprovalGesture::default()),
+    };
+    let text = format!(
+        "Queue these local files for this Assist session? Each file still needs confirmation before sending.\r\n{summary}"
+    );
+    Ok(unsafe { show_labeled(&context, &text, "Queue files", "Discard") })
+}
+
 /// Final confirmation for a path returned by a native dialog. The dialog's
 /// FileOK notification is not itself evidence of a fresh local gesture.
 pub(crate) fn confirm_selected_file(

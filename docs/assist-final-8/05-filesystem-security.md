@@ -1,0 +1,3 @@
+# File storage security
+
+The existing FileStore retains the selected parent and actual child handle. It validates exact identity, rejects unsupported volumes, alternate streams, reparse/junction redirection, invalid names and destination collisions. Receive uses exclusive current-user/SYSTEM private staging with delete-on-close. Save uses a locally picked destination, fresh protected confirmation, held parent, verified content, collision refusal and Mark-of-the-Web before final publication. There is no auto-open or execution. Disposable local fixtures exercise junction races, locked source, collisions, tamper, revocation and process-exit cleanup.

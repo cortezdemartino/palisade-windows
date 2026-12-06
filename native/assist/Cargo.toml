@@ -12,6 +12,7 @@ default = []
 native-input = []
 native-resources = []
 native-clipboard-extended = ["native-resources"]
+native-file-transfer = ["native-resources"]
 
 [dependencies]
 base64 = "=0.22.1"

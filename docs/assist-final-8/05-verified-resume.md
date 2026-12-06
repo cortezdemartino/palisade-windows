@@ -1,0 +1,5 @@
+# Verified resume
+
+Only an authenticated network-loss indication from the owned peer is eligible. Unknown peer closure, renderer loss, deliberate replacement, Stop, integrity refusal, cancellation and timeout end ordinary transfer ownership. Retention requires a completed chunk boundary and a current signed grant and lease. The held native file remains bounded by its original quota and a ten-minute maximum. The watcher removes retained state on authority loss or expiry.
+
+Start a replacement peer deliberately. Resume requires the same current signed grant, the new exact peer and a fresh local decision. The receiver matches the original transfer, name, size and digest and chooses its stored index. The sender refuses offsets past its emitted boundary and seeks only its held source. The receiver verifies the whole file before Save. The canonical extension represents an interrupted transfer with failed status and resumable set to true. Real network-loss timing and recovery remain unverified.
