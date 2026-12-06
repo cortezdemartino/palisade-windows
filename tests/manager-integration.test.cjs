@@ -28,7 +28,7 @@ test('Manager source integration is exact, repeatable and runs its shared signat
   assert.deepEqual(await integrate(directory), { changed: 0, applied: false });
   assert.deepEqual(await integrate(directory, true), { changed: 0, applied: true });
   const env = { ...process.env }; delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(process.execPath, ['--test', 'tests/release-notes.test.cjs', 'tests/u1-service.test.cjs'],
+  const result = spawnSync(process.execPath, ['--test', '--test-reporter=tap', 'tests/release-notes.test.cjs', 'tests/u1-service.test.cjs'],
     { cwd: directory, env, encoding: 'utf8', windowsHide: true, timeout: 30000 });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /# fail 0/);

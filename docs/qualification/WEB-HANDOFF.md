@@ -1,0 +1,3 @@
+# Web qualification handoff
+
+The [canonical register](DEFERRED-REAL-DEVICE-MASTER.md) lives in palisade-windows. Web source remains unchanged. [Web #122](https://github.com/cortezdemartino/project-palisade/issues/122) tracks the missing Web equipment, isolated test deployment and qualification evidence. Continue managed-host checks through their existing exact-SHA pipeline. Record the deployed bundle digest, deployment qualification result and isolated-service readiness for the current pair before running physical cases. Keep the existing Web acceptance evaluator and synthetic fixture infrastructure in service. Report any reproduced Web fixture or attribution defect under its existing tracker and link its sanitized evidence to the case in the master register.
