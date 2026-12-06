@@ -13,8 +13,8 @@ approval messages, canceled sources and stale decisions cannot activate it.
 The picker allows 30 seconds, native confirmation 60 seconds and combined workflow
 110 seconds inside the canonical request budget. This path has not been exercised
 with actual native confirmation on an approved test device. The guardian retains a
-Windows Graphics Capture item and a scoped window lifetime observer alongside its
-process and geometry checks. Exact handle reuse remains a physical qualification case.
+scoped Win32 window lifetime observer alongside its process and geometry checks.
+Exact handle reuse remains a physical qualification case.
 
 The hosted session continues to deny generic display capture. The internal capture coordinator reuses the existing local source picker, requires a visible trusted main window, rechecks the selected source, and creates a separate sandboxed provider in an ephemeral partition. No source is selected automatically. The provider receives only the exact selected source, with audio disabled.
 

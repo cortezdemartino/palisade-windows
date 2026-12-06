@@ -1,6 +1,5 @@
 pub mod activity;
 pub(crate) mod capture;
-mod capture_item;
 pub mod clipboard;
 pub mod consent;
 pub mod custody_probe;
@@ -27,3 +26,4 @@ mod process_stop;
 pub mod process_tree;
 pub mod runtime;
 pub(crate) mod source_stop;
+mod window_lifetime;

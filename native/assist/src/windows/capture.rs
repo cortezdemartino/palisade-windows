@@ -1,11 +1,11 @@
 //! Native capture provenance. The trusted application selects media; the hosted
 //! page supplies neither geometry, HWND nor this non-deserializable binding.
 use super::{
-    capture_item::{CaptureItem, Target},
     input::Source,
     input_owner::InputOwner,
     process_input::custody::Client,
     source_stop::{SourceKey, SourceWitness},
+    window_lifetime::WindowLifetime,
 };
 use crate::{
     cancellation::SessionStop,
@@ -37,14 +37,13 @@ enum NativeSource {
     Screen {
         source: Source,
         monitor: usize,
-        item: CaptureItem,
     },
     Window {
         hwnd: usize,
         pid: u32,
         thread: u32,
         process: OwnedHandle,
-        item: CaptureItem,
+        lifetime: WindowLifetime,
     },
 }
 impl NativeSource {
@@ -81,15 +80,7 @@ impl NativeSource {
             Kind::Screen => {
                 let source = selection.bounds.clone().ok_or("invalid-source")?;
                 let monitor = source.monitor_handle()?;
-                let item = CaptureItem::open(Target::Monitor(monitor))?;
-                if source.monitor_handle()? != monitor || !item.live() {
-                    return Err("source-changed");
-                }
-                Ok(Self::Screen {
-                    source,
-                    monitor,
-                    item,
-                })
+                Ok(Self::Screen { source, monitor })
             }
             Kind::Window(value) => {
                 let hwnd = usize::try_from(value).map_err(|_| "invalid-source")?;
@@ -129,13 +120,13 @@ impl NativeSource {
                 {
                     return Err("source-unavailable");
                 }
-                let item = CaptureItem::open(Target::Window(hwnd))?;
+                let lifetime = WindowLifetime::open(hwnd)?;
                 let source = Self::Window {
                     hwnd,
                     pid,
                     thread,
                     process,
-                    item,
+                    lifetime,
                 };
                 if !source.live() {
                     return Err("source-ended");
@@ -149,26 +140,19 @@ impl NativeSource {
             return false;
         }
         match self {
-            Self::Screen {
-                source,
-                monitor,
-                item,
-            } => {
-                item.live()
-                    && source
-                        .monitor_handle()
-                        .is_ok_and(|current| current == *monitor)
-            }
+            Self::Screen { source, monitor } => source
+                .monitor_handle()
+                .is_ok_and(|current| current == *monitor),
             Self::Window {
                 hwnd,
                 pid,
                 thread,
                 process,
-                item,
+                lifetime,
             } => {
                 let mut current = 0;
                 unsafe {
-                    item.live()
+                    lifetime.live()
                         && WaitForSingleObject(process.as_raw_handle(), 0) == WAIT_TIMEOUT
                         && IsWindow(*hwnd as HWND) != 0
                         && IsWindowVisible(*hwnd as HWND) != 0

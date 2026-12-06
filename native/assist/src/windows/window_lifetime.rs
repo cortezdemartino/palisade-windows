@@ -1,5 +1,4 @@
-//! A Windows Graphics Capture item is a lifetime witness only. Electron's
-//! existing isolated provider remains the only owner of the pixel pipeline.
+//! Observe the lifetime of the selected window in its original process/thread.
 use crate::cleanup::RetainedWorker;
 use std::{
     cell::RefCell,
@@ -12,19 +11,6 @@ use std::{
     thread,
     time::Duration,
 };
-use windows::{
-    Foundation::TypedEventHandler,
-    Graphics::Capture::GraphicsCaptureItem,
-    Win32::{
-        Foundation::HWND,
-        Graphics::Gdi::HMONITOR,
-        System::WinRT::{
-            Graphics::Capture::IGraphicsCaptureItemInterop, RO_INIT_MULTITHREADED, RoInitialize,
-            RoUninitialize,
-        },
-    },
-    core::{IInspectable, factory},
-};
 use windows_sys::Win32::{
     Foundation::HWND as RawWindow,
     UI::{
@@ -35,20 +21,6 @@ use windows_sys::Win32::{
         },
     },
 };
-
-pub(super) enum Target {
-    Window(usize),
-    Monitor(usize),
-}
-
-struct Apartment;
-impl Drop for Apartment {
-    fn drop(&mut self) {
-        unsafe {
-            RoUninitialize();
-        }
-    }
-}
 
 #[derive(Default)]
 struct Lifetime {
@@ -136,13 +108,13 @@ impl Drop for WindowEvents {
     }
 }
 
-pub(super) struct CaptureItem {
+pub(super) struct WindowLifetime {
     lifetime: Arc<Lifetime>,
     shutdown: Option<mpsc::Sender<()>>,
     worker: RetainedWorker,
 }
-impl CaptureItem {
-    pub(super) fn open(target: Target) -> Result<Self, &'static str> {
+impl WindowLifetime {
+    pub(super) fn open(window: usize) -> Result<Self, &'static str> {
         let (start, started) = mpsc::sync_channel(1);
         let (shutdown, stop) = mpsc::channel();
         let lifetime = Arc::new(Lifetime::default());
@@ -151,52 +123,20 @@ impl CaptureItem {
             .name("palisade-source-lifetime".into())
             .spawn(move || {
                 let _closed = CloseOnExit(witness.clone());
-                unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(|_| "source-unavailable")?;
-                let _apartment = Apartment;
-                let events = match target {
-                    Target::Window(raw) => Some(WindowEvents::new(raw, witness.clone())?),
-                    Target::Monitor(_) => None,
-                };
-                let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
-                    .map_err(|_| "source-unavailable")?;
-                let item: GraphicsCaptureItem = unsafe {
-                    match target {
-                        Target::Window(value) => interop.CreateForWindow(HWND(value as *mut _)),
-                        Target::Monitor(value) => {
-                            interop.CreateForMonitor(HMONITOR(value as *mut _))
-                        }
-                    }
-                }
-                .map_err(|_| "source-unavailable")?;
-                let observer = witness.clone();
-                let listener =
-                    TypedEventHandler::<GraphicsCaptureItem, IInspectable>::new(move |_, _| {
-                        observer.terminate();
-                        Ok(())
-                    });
-                let token = item.Closed(&listener).map_err(|_| "source-unavailable")?;
-                let size = item.Size().map_err(|_| "source-unavailable");
-                if !size.is_ok_and(|s| s.Width > 0 && s.Height > 0) {
-                    let _ = item.RemoveClosed(token);
-                    return Err("source-unavailable");
-                }
+                let events = WindowEvents::new(window, witness.clone())?;
+                events.dispatch();
                 if start.send(()).is_ok() {
                     while let Err(mpsc::RecvTimeoutError::Timeout) =
                         stop.recv_timeout(Duration::from_millis(25))
                     {
-                        if let (Target::Window(raw), Some(events)) = (&target, &events) {
-                            events.dispatch();
-                            if unsafe { IsWindow(*raw as _) } == 0 {
-                                witness.terminate();
-                            }
-                        }
-                        if !witness.live() {
+                        events.dispatch();
+                        if !witness.live() || unsafe { IsWindow(window as RawWindow) } == 0 {
+                            witness.terminate();
                             break;
                         }
                     }
                 }
-                item.RemoveClosed(token)
-                    .map_err(|_| "source-cleanup-failed")
+                Ok(())
             })
             .map_err(|_| "source-unavailable")?;
         let owned = Self {
@@ -213,7 +153,7 @@ impl CaptureItem {
         self.lifetime.live()
     }
 }
-impl Drop for CaptureItem {
+impl Drop for WindowLifetime {
     fn drop(&mut self) {
         self.lifetime.terminate();
         drop(self.shutdown.take());
@@ -230,7 +170,7 @@ impl Drop for CaptureItem {
 mod tests {
     use super::*;
     #[test]
-    fn a_terminal_capture_item_cannot_be_revived_or_clear_a_successor() {
+    fn a_terminal_window_witness_cannot_be_revived_or_clear_a_successor() {
         let old = Arc::new(Lifetime::default());
         let closed = CloseOnExit(old.clone());
         let next = Lifetime::default();
@@ -241,8 +181,8 @@ mod tests {
     }
 
     #[test]
-    fn destroying_an_owned_fixture_window_closes_only_its_capture_item() {
-        use std::{ptr::null_mut, time::Instant};
+    fn destroying_an_owned_fixture_window_closes_only_its_witness() {
+        use std::time::Instant;
         use windows_sys::{Win32::UI::WindowsAndMessaging::*, core::w};
 
         struct Fixture(usize);
@@ -276,11 +216,11 @@ mod tests {
         }
 
         let source = Fixture::new();
-        let witness = CaptureItem::open(Target::Window(source.0)).unwrap();
+        let witness = WindowLifetime::open(source.0).unwrap();
         assert!(witness.live());
         drop(source);
         let replacement = Fixture::new();
-        let next = CaptureItem::open(Target::Window(replacement.0)).unwrap();
+        let next = WindowLifetime::open(replacement.0).unwrap();
         let until = Instant::now() + Duration::from_secs(2);
         while witness.live() && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));

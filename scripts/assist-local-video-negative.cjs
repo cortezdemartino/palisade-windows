@@ -162,7 +162,7 @@ app
       await t.contents.executeJavaScript(
         `Object.defineProperty(HTMLMediaElement.prototype,'srcObject',window.originalSrc);const node=document.getElementById(${JSON.stringify(value.elementId)});window.fixtureClone=node.srcObject.clone();node.id='renamed-by-page';node.remove();const replacement=document.createElement('video');replacement.id=${JSON.stringify(value.elementId)};document.body.append(replacement);`,
       );
-      t.hop.stop();
+      await eventually(() => !t.hop.busy());
       await eventually(() =>
         t.contents.executeJavaScript(
           'window.fixtureClone.getTracks().every(track=>track.readyState==="ended")',
