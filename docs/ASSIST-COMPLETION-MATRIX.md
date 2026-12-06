@@ -57,17 +57,10 @@ names its limited evidence class; no row is Approved for release.
 
 ## Next executable work
 
-1. Resource-only/shared DTLS now connects to the retained native gate with separate
-   readiness and cancellation. Finish permission-scoped payload dispatch and outbound
-   framing before claiming working resource transport or enabling an OS action.
-2. Complete protected resource consent, text/PNG adapters, transfer staging/chunks,
-   extension progress/cancel/sync and owned drop UI using the existing brokers.
-3. Native authenticated ICE is integrated; actual relay testing requires the
-   [isolated setup prerequisites](ASSIST-QUALIFICATION-SETUP.md). Verify exact-candidate tests, packaging and CI; update this matrix with narrow
-   evidence classifications after each integrated slice.
-4. Run docs/54 against a real approved endpoint when Windows #5 prerequisites exist.
-   Preserve every unexecuted case as Not Verified. The full product remains Blocked
-   while seamless cooperative input lacks a proven safe mechanism.
+1. Qualify the integrated text, PNG, sync and file routes against the current companion with an enrolled, approved Windows endpoint.
+2. Complete exact-track publication, source-change and overlay coordination in the companion. Investigate the browser peer fixture before promoting cross-client evidence.
+3. Execute physical source/monitor, scoped and global Stop, input, installed updater and recovery cases under the [isolated setup prerequisites](ASSIST-QUALIFICATION-SETUP.md). Verify selected TURN relay candidates and Firefox separately.
+4. Carry independent review and owner approval into Phase 08. Keep physical cooperative input gated on independently reviewed delivery-time ownership.
 
 No fixed-delay change to frozen v3, synthetic input record, mock endpoint or passing
 unit suite satisfies the new seamless handoff requirement. A driver is a candidate
