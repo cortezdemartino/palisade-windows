@@ -322,6 +322,8 @@ struct InputWorkerBinding {
     custody: Arc<super::process_input::custody::Client>,
     source_key: super::source_stop::SourceKey,
     profile: InputProfile,
+    /// Shared control, read once when an executor generation is reserved.
+    shared: Arc<AtomicBool>,
 }
 struct InputWorker {
     input_stop: Arc<AtomicBool>,
@@ -342,6 +344,7 @@ fn spawn_input_worker(
         custody,
         source_key,
         profile,
+        shared,
     } = binding;
     let (work, receive) = mpsc::sync_channel(1);
     let ready = Arc::new(AtomicBool::new(false));
@@ -438,6 +441,7 @@ fn spawn_input_worker(
                                 &gate.binding().session,
                                 source.clone(),
                                 source_key.clone(),
+                                shared.load(Ordering::SeqCst),
                             );
                             (reservation, registration, gate.input_epoch())
                         };
@@ -599,7 +603,11 @@ fn spawn_input_worker(
                     },
                 )
             })();
-            if result.is_err() && result != Err("input-not-ready") && result != Err("stale-input") {
+            if result.is_err()
+                && result != Err("input-not-ready")
+                && result != Err("stale-input")
+                && result != Err(crate::shared_control::HOST_PRIORITY)
+            {
                 worker_input_stop.store(true, Ordering::SeqCst);
             }
             let _ = reply.send(crate::input::packet_result(result));
@@ -772,6 +780,7 @@ impl StreamRuntime {
             custody,
             source_key,
             profile,
+            shared: Arc::new(AtomicBool::new(false)),
         };
         let input_worker = spawn_input_worker(worker_binding.clone(), executor_stop.clone());
         Ok(Self {
@@ -801,6 +810,15 @@ impl StreamRuntime {
             file_wire: Default::default(),
             sync: Arc::new(clipboard_sync::Registry::default()),
         })
+    }
+    /// Shared control for executor generations reserved from now on. The
+    /// endpoint sets it once, before any input, from the negotiated extension.
+    /// Without the `native-shared-control` feature it stays terminal.
+    pub(crate) fn set_shared_control(&self, shared: bool) {
+        self.worker_binding.shared.store(
+            shared && cfg!(feature = "native-shared-control"),
+            Ordering::SeqCst,
+        );
     }
     pub(crate) fn source_confirmed(&self) -> Result<bool, &'static str> {
         if self.ended() {

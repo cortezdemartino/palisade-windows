@@ -383,3 +383,42 @@ fn correlated_sequence_cannot_substitute_another_operation_result() {
         assert!(kind.accepts(&Answer::Refused {}));
     }
 }
+#[test]
+fn registration_and_bootstrap_default_to_terminal_mode_and_carry_shared_control() {
+    let source = r#"{"x":0,"y":0,"width":100,"height":100,"generation":1}"#;
+    let registration: Registration = serde_json::from_str(&format!(
+        r#"{{"session":"session_01","slot":1,"execution":1,"source":{source},"source_key":null}}"#
+    ))
+    .unwrap();
+    assert!(!registration.shared);
+    let shared: Registration = serde_json::from_str(&format!(
+        r#"{{"session":"session_01","slot":1,"execution":1,"source":{source},"source_key":null,"shared":true}}"#
+    ))
+    .unwrap();
+    assert!(shared.shared);
+    assert!(
+        serde_json::from_str::<Registration>(&format!(
+            r#"{{"session":"session_01","slot":1,"execution":1,"source":{source},"source_key":null,"mode":"shared"}}"#
+        ))
+        .is_err()
+    );
+    let zero = serde_json::to_string(&[0u8; 32]).unwrap();
+    let ticket = format!(
+        r#"{{"launch":{zero},"session":"session_01","slot":1,"execution":1,"nonce":{zero}}}"#
+    );
+    let bootstrap = |extra: &str| {
+        format!(
+            r#"{{"ticket":{ticket},"tag":1,"nonce":"n","owner":1,"stop":2,"coordinator":3,"coordinator_pid":4,"coordinator_created":5,"global":6,"arm":7,"source":{source},"source_stop":8{extra}}}"#
+        )
+    };
+    assert!(
+        !serde_json::from_str::<Bootstrap>(&bootstrap(""))
+            .unwrap()
+            .shared
+    );
+    assert!(
+        serde_json::from_str::<Bootstrap>(&bootstrap(r#","shared":true"#))
+            .unwrap()
+            .shared
+    );
+}

@@ -1,6 +1,23 @@
 # Shared control (TeamViewer-style Assist)
 
-Status: **Design. Not implemented.** See the [owner decision](evidence/2026-12-07-shared-control-decision.md) for what it accepts and what stays unchanged.
+Status: **Native core implemented behind the off-by-default `native-shared-control` Cargo feature, verified by unit tests only.** The consent choice, Electron and Web are not done yet. Nothing is reviewed or physically qualified. See the [owner decision](evidence/2026-12-07-shared-control-decision.md) for what it accepts and what stays unchanged.
+
+## Implementation status (December 7)
+
+| Piece | State |
+| --- | --- |
+| `src/shared_control.rs`: host-priority rules (`admit`, `HOST_PRIORITY_MS` 300 ms) | Done, unit tested |
+| `Backend::host_priority`, checked once per wire action before planning. `host-priority` does not revoke, fence or release in `Executor`, and the runtime worker and `packet_result` treat it as nonterminal | Done, tested with a fake backend |
+| `ActivityMonitor::observe`: a guardian-side hook that records host input time and never stops | Done. Real hook behavior not physically tested |
+| `WindowsBackend::shared`: host-held checks become host priority. Desktop, monitor and protected-target checks unchanged | Done. OS key-state paths not physically tested |
+| Mode carried through `Registration` → monitor → `Bootstrap` → executor (`shared`, default terminal) | Done, serde defaults tested |
+| The executor skips the terminal monitor and the startup idle check in shared mode | Done |
+| Extension v4 with `sharedControl`, offered only with the feature. `sharedControl` is true only in a qualified input build | Done, tested in both feature sets |
+| Host consent choice (section 2) | **Not done.** Until it exists, a feature build enables shared mode whenever v4 is negotiated |
+| Electron bridge (`src/assist/native-extension.cjs` accepts only up to v3) and the host indicator | **Not done** |
+| Web helper v4, panel and fixtures (project-palisade) | **Not done** |
+
+Do not ship a build with `native-shared-control` until the consent choice, Electron, Web, review and WIN-S01–S07 are complete.
 
 ## Goal
 

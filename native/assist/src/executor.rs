@@ -38,6 +38,7 @@ impl ExecutorReservation {
         session: &str,
         source: Source,
         source_key: crate::windows::source_stop::SourceKey,
+        shared: bool,
     ) -> crate::windows::process_input::custody::Registration {
         crate::windows::process_input::custody::Registration {
             session: session.into(),
@@ -45,6 +46,7 @@ impl ExecutorReservation {
             execution: self.identity.0,
             source,
             source_key: Some(source_key),
+            shared,
         }
     }
 }
@@ -119,6 +121,17 @@ pub trait Backend {
         Ok(())
     }
     fn prepare(&mut self) -> Result<(), &'static str>;
+    /// Shared control only: refuse a whole wire action with the nonterminal
+    /// `host-priority` before any step is planned, intended or applied. Every
+    /// other adapter, and terminal mode, admits unconditionally.
+    fn host_priority(
+        &mut self,
+        _source: &Source,
+        _action: &Action,
+        _owned: &Ledger,
+    ) -> Result<(), &'static str> {
+        Ok(())
+    }
     fn validate(
         &mut self,
         source: &Source,
@@ -391,6 +404,8 @@ impl<B: Backend> Executor<B> {
                 }
                 _ => (),
             }
+            // Before planning: a dropped action leaves no step held or mirrored.
+            self.backend.host_priority(source, action, &self.ledger)?;
             let owned = self.owners.get(&owner).cloned().unwrap_or_default();
             let plan = match action {
                 Action::ReleaseAll => owned.clone().releases(),
@@ -486,6 +501,9 @@ impl<B: Backend> Executor<B> {
         })();
         if admission.nonterminal(result) {
             self.cleanup_pending = true;
+        } else if result == Err(crate::shared_control::HOST_PRIORITY) {
+            // Shared control: nothing was planned or applied, and the host's own
+            // input never revokes the helper. Authority and holds are unchanged.
         } else if result.is_err() {
             if self.immediate_scope.is_none_or(|scope| {
                 gate.matches_input_generation(scope.instance, scope.authority_epoch)

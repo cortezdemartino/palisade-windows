@@ -381,6 +381,13 @@ impl Endpoint {
             && cfg!(feature = "native-resources")
             && crate::qualification::namespace().ok().flatten().is_some()
     }
+    /// TeamViewer-style shared control: only in a qualified input build with the
+    /// `native-shared-control` feature, after the peer negotiated extension v4.
+    fn shared_control(&self) -> bool {
+        cfg!(feature = "native-shared-control")
+            && self.qualified_input()
+            && self.extension_version == Some(4)
+    }
     fn input_profile(&self) -> super::runtime::InputProfile {
         if self.qualified_input() && self.extension_version.is_some_and(|v| v >= 2) {
             super::runtime::InputProfile::Profile2
@@ -515,8 +522,9 @@ impl Endpoint {
                     Some(current) if versions.contains(&u64::from(current)) => current,
                     Some(_) => return Err(Error::UnsupportedVersion),
                     None if !self.sessions.is_empty() => return Err(Error::Busy),
-                    None => [3u8, 2, 1]
+                    None => [4u8, 3, 2, 1]
                         .into_iter()
+                        .filter(|v| *v <= crate::extension::MAX_VERSION)
                         .find(|v| versions.contains(&u64::from(*v)))
                         .ok_or(Error::UnsupportedVersion)?,
                 };
@@ -551,8 +559,11 @@ impl Endpoint {
                     features["clipboardImage"] = extended.into();
                     features["clipboardSync"] = extended.into();
                 }
-                if chosen == 3 {
+                if chosen >= 3 {
                     features["localYield"] = false.into();
+                }
+                if chosen >= 4 {
+                    features["sharedControl"] = self.shared_control().into();
                 }
                 features["clipboardText"] = self.qualified_clipboard_text().into();
                 return Ok(json!({"version":chosen,"features":features}));
@@ -822,6 +833,7 @@ impl Endpoint {
                 self.input_profile(),
             )
             .map_err(map_runtime_error)?;
+            runtime.set_shared_control(self.shared_control());
             self.safety
                 .register(document, session, runtime.revoker())
                 .map_err(|_| Error::Stopped)?;
@@ -1199,6 +1211,7 @@ impl Endpoint {
                 Some(initial),
             )
             .map_err(map_runtime_error)?;
+            runtime.set_shared_control(self.shared_control());
             self.safety
                 .register(document, session, runtime.revoker())
                 .map_err(map_runtime_error)?;
@@ -1267,6 +1280,7 @@ impl Endpoint {
                 execution: self.probe_generation,
                 source: source.clone(),
                 source_key: None,
+                shared: false,
             },
             123,
             0,
@@ -1306,6 +1320,7 @@ impl Endpoint {
                     generation: 1,
                 },
                 source_key: None,
+                shared: false,
             },
         )
     }
@@ -1500,6 +1515,33 @@ mod tests {
                 }
             ));
         }
+    }
+    #[test]
+    fn shared_control_version_4_exists_only_with_its_feature_and_never_without_qualification() {
+        use crate::extension::{Answer as ExtAnswer, Operation as Ext};
+        let mut e = endpoint();
+        e.dispatch(4, hello());
+        let ExtAnswer::Ok { result } = e.extension(
+            4,
+            1,
+            Ext::Hello {
+                versions: vec![4, 3, 2, 1],
+            },
+        ) else {
+            panic!("extension negotiation refused");
+        };
+        let features = result["features"].as_object().unwrap();
+        if cfg!(feature = "native-shared-control") {
+            assert_eq!(result["version"], 4);
+            // Negotiated, but this unqualified test endpoint must not advertise it.
+            assert_eq!(features["sharedControl"], false);
+            assert_eq!(features["localYield"], false);
+        } else {
+            assert_eq!(result["version"], 3);
+            assert!(!features.contains_key("sharedControl"));
+        }
+        assert!(!e.shared_control());
+        assert!(features.values().all(|v| *v == false));
     }
     #[test]
     fn urgent_peer_close_before_registration_is_retained_without_ending_resources_or_other_documents()

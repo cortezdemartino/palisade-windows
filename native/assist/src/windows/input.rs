@@ -172,10 +172,90 @@ impl Drop for DpiScope {
 pub(crate) struct WindowsBackend {
     tag: usize,
     dpi: Option<DpiScope>,
+    /// Shared control: host-held input is host priority, never a terminal refusal.
+    shared: bool,
+}
+const MOUSE_BUTTONS: [(&str, VIRTUAL_KEY); 5] = [
+    ("left", VK_LBUTTON),
+    ("middle", VK_MBUTTON),
+    ("right", VK_RBUTTON),
+    ("back", VK_XBUTTON1),
+    ("forward", VK_XBUTTON2),
+];
+const MODIFIERS: [(&str, VIRTUAL_KEY); 8] = [
+    ("ControlLeft", VK_LCONTROL),
+    ("ControlRight", VK_RCONTROL),
+    ("AltLeft", VK_LMENU),
+    ("AltRight", VK_RMENU),
+    ("ShiftLeft", VK_LSHIFT),
+    ("ShiftRight", VK_RSHIFT),
+    ("MetaLeft", VK_LWIN),
+    ("MetaRight", VK_RWIN),
+];
+fn os_held(vk: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(vk as i32) < 0 }
+}
+/// A mouse button held on the desktop that this endpoint does not own.
+fn host_button_held(source: &Source, owned: &Ledger) -> bool {
+    MOUSE_BUTTONS.iter().any(|(button, vk)| {
+        os_held(*vk)
+            && !owned.is_held(&Action::Button {
+                button: (*button).into(),
+                down: true,
+                source_gen: source.generation,
+            })
+    })
+}
+/// A modifier held on the desktop that this endpoint does not own.
+fn host_modifier_held(owned: &Ledger) -> bool {
+    MODIFIERS.iter().any(|(code, vk)| {
+        os_held(*vk)
+            && !owned.is_held(&Action::Key {
+                code: (*code).into(),
+                down: true,
+            })
+    })
+}
+/// The virtual key a press would use, or 0 for anything else.
+fn press_vk(action: &Action) -> Result<i32, &'static str> {
+    Ok(match action {
+        Action::Key { code, down: true } => {
+            let (scan, extended) = scan_code2(code).ok_or("invalid-message")?;
+            unsafe {
+                MapVirtualKeyW(
+                    u32::from(scan) | if extended { 0xe000 } else { 0 },
+                    MAPVK_VSC_TO_VK_EX,
+                ) as i32
+            }
+        }
+        Action::Button {
+            button, down: true, ..
+        } => match button.as_str() {
+            "left" => VK_LBUTTON as i32,
+            "middle" => VK_MBUTTON as i32,
+            "right" => VK_RBUTTON as i32,
+            "back" => VK_XBUTTON1 as i32,
+            "forward" => VK_XBUTTON2 as i32,
+            _ => return Err("invalid-message"),
+        },
+        _ => 0,
+    })
 }
 impl WindowsBackend {
     pub(crate) fn new(tag: usize) -> Self {
-        Self { tag, dpi: None }
+        Self {
+            tag,
+            dpi: None,
+            shared: false,
+        }
+    }
+    /// Shared-control adapter. Requires the build feature; otherwise terminal.
+    pub(crate) fn shared(tag: usize) -> Self {
+        Self {
+            tag,
+            dpi: None,
+            shared: cfg!(feature = "native-shared-control"),
+        }
     }
     fn submit(&self, input: INPUT) -> Result<(), &'static str> {
         if !cfg!(feature = "native-input") {
@@ -302,15 +382,24 @@ impl WindowsBackend {
 pub(crate) struct ChildInput {
     tag: usize,
     owned: Ledger,
+    shared: bool,
 }
 impl ChildInput {
     pub(crate) fn owned_clear(&self) -> bool {
         !self.owned.held()
     }
-    pub(crate) fn new(tag: usize) -> Self {
+    pub(crate) fn new(tag: usize, shared: bool) -> Self {
         Self {
             tag,
             owned: Ledger::default(),
+            shared,
+        }
+    }
+    fn backend(&self) -> WindowsBackend {
+        if self.shared {
+            WindowsBackend::shared(self.tag)
+        } else {
+            WindowsBackend::new(self.tag)
         }
     }
     pub(crate) fn step(
@@ -319,7 +408,7 @@ impl ChildInput {
         action: &Action,
         valid: impl Fn() -> bool,
     ) -> Result<(), &'static str> {
-        let mut backend = WindowsBackend::new(self.tag);
+        let mut backend = self.backend();
         let result = (|| {
             action.validate()?;
             if matches!(
@@ -391,25 +480,13 @@ impl Backend for WindowsBackend {
     ) -> Result<(), &'static str> {
         ordinary_desktop()?;
         source.current_monitor()?;
+        // Shared control decides host priority once per wire action, before
+        // planning (`host_priority`). A host press racing a later step of the
+        // same action is the accepted shared-control limitation, not a revoke.
+        // Desktop, monitor and target protections below still apply.
         // A pre-existing local mouse hold must never become a remote drag.
-        unsafe {
-            for (button, vk) in [
-                ("left", VK_LBUTTON),
-                ("middle", VK_MBUTTON),
-                ("right", VK_RBUTTON),
-                ("back", VK_XBUTTON1),
-                ("forward", VK_XBUTTON2),
-            ] {
-                if GetAsyncKeyState(vk as i32) < 0
-                    && !owned.is_held(&Action::Button {
-                        button: button.into(),
-                        down: true,
-                        source_gen: source.generation,
-                    })
-                {
-                    return Err("local-input-held");
-                }
-            }
+        if !self.shared && host_button_held(source, owned) {
+            return Err("local-input-held");
         }
         match action {
             Action::Move { .. } => (),
@@ -418,57 +495,43 @@ impl Backend for WindowsBackend {
                 matches!(action, Action::Key { .. } | Action::Unicode { .. }),
             )?,
         }
-        if matches!(action, Action::Key { .. } | Action::Unicode { .. }) {
-            unsafe {
-                for (code, vk) in [
-                    ("ControlLeft", VK_LCONTROL),
-                    ("ControlRight", VK_RCONTROL),
-                    ("AltLeft", VK_LMENU),
-                    ("AltRight", VK_RMENU),
-                    ("ShiftLeft", VK_LSHIFT),
-                    ("ShiftRight", VK_RSHIFT),
-                    ("MetaLeft", VK_LWIN),
-                    ("MetaRight", VK_RWIN),
-                ] {
-                    if GetAsyncKeyState(vk as i32) < 0
-                        && !owned.is_held(&Action::Key {
-                            code: code.into(),
-                            down: true,
-                        })
-                    {
-                        return Err("local-modifier-held");
-                    }
-                }
-            }
+        if self.shared {
+            press_vk(action)?;
+            return Ok(());
+        }
+        if matches!(action, Action::Key { .. } | Action::Unicode { .. })
+            && host_modifier_held(owned)
+        {
+            return Err("local-modifier-held");
         }
         if !owned.is_held(action) {
-            unsafe {
-                let vk = match action {
-                    Action::Key { code, down: true } => {
-                        let (scan, extended) = scan_code2(code).ok_or("invalid-message")?;
-                        MapVirtualKeyW(
-                            u32::from(scan) | if extended { 0xe000 } else { 0 },
-                            MAPVK_VSC_TO_VK_EX,
-                        ) as i32
-                    }
-                    Action::Button {
-                        button, down: true, ..
-                    } => match button.as_str() {
-                        "left" => VK_LBUTTON as i32,
-                        "middle" => VK_MBUTTON as i32,
-                        "right" => VK_RBUTTON as i32,
-                        "back" => VK_XBUTTON1 as i32,
-                        "forward" => VK_XBUTTON2 as i32,
-                        _ => return Err("invalid-message"),
-                    },
-                    _ => 0,
-                };
-                if vk != 0 && GetAsyncKeyState(vk) < 0 {
-                    return Err("local-input-held");
-                }
+            let vk = press_vk(action)?;
+            if vk != 0 && unsafe { GetAsyncKeyState(vk) } < 0 {
+                return Err("local-input-held");
             }
         }
         Ok(())
+    }
+    fn host_priority(
+        &mut self,
+        source: &Source,
+        action: &Action,
+        owned: &Ledger,
+    ) -> Result<(), &'static str> {
+        if !self.shared {
+            return Ok(());
+        }
+        let vk = press_vk(action)?;
+        let host = crate::shared_control::HostState {
+            recent: crate::shared_control::HostState::recent_since(
+                super::activity::last_host_input(),
+                super::activity::now_ms(),
+            ),
+            button_held: host_button_held(source, owned),
+            modifier_held: host_modifier_held(owned),
+            same_control_held: vk != 0 && !owned.is_held(action) && os_held(vk as VIRTUAL_KEY),
+        };
+        crate::shared_control::admit(action, host)
     }
     fn intent(&mut self, _ledger: &Ledger) -> Result<(), &'static str> {
         Ok(())

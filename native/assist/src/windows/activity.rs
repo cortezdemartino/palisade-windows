@@ -1,19 +1,36 @@
-//! No keystroke contents are retained. Any non-endpoint input terminates control.
+//! No keystroke contents are retained. In terminal mode any non-endpoint input
+//! terminates control. In shared-control observe mode it only records the time
+//! of the host's last input, for host priority; it never stops anything.
 use std::{
     cell::RefCell,
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
     time::Duration,
 };
 use windows_sys::Win32::{
-    Foundation::*, System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*,
+    Foundation::*, System::LibraryLoader::GetModuleHandleW,
+    System::SystemInformation::GetTickCount64, UI::WindowsAndMessaging::*,
 };
-thread_local! { static CONTEXT: RefCell<Option<(Arc<AtomicBool>,usize)>> = const {RefCell::new(None)}; }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Terminal,
+    Observe,
+}
+thread_local! { static CONTEXT: RefCell<Option<(Arc<AtomicBool>,usize,Mode)>> = const {RefCell::new(None)}; }
+/// Tick (ms) of the host's last non-endpoint input seen in observe mode; 0 = none.
+static LAST_HOST_INPUT: AtomicU64 = AtomicU64::new(0);
+/// Tick (ms) of the host's last observed input, or 0 if none was observed.
+pub(crate) fn last_host_input() -> u64 {
+    LAST_HOST_INPUT.load(Ordering::SeqCst)
+}
+pub(crate) fn now_ms() -> u64 {
+    unsafe { GetTickCount64() }
+}
 pub struct ActivityMonitor {
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
@@ -35,12 +52,22 @@ impl Drop for ActivitySlot {
     }
 }
 impl ActivityMonitor {
+    /// Terminal mode: the first non-endpoint input sets `stop`.
     pub fn start(stop: Arc<AtomicBool>, tag: usize) -> Result<Self, &'static str> {
+        Self::start_mode(stop, tag, Mode::Terminal)
+    }
+    /// Shared-control observe mode: records host input time and never stops.
+    /// Dropping the monitor ends observation. Hook loss only weakens priority.
+    pub fn observe(tag: usize) -> Result<Self, &'static str> {
+        LAST_HOST_INPUT.store(0, Ordering::SeqCst);
+        Self::start_mode(Arc::new(AtomicBool::new(false)), tag, Mode::Observe)
+    }
+    fn start_mode(stop: Arc<AtomicBool>, tag: usize, mode: Mode) -> Result<Self, &'static str> {
         let slot = ActivitySlot::acquire()?;
         let (ready, receive) = mpsc::sync_channel(1);
         let flag = stop.clone();
         let worker = thread::spawn(move || unsafe {
-            CONTEXT.with(|ctx| *ctx.borrow_mut() = Some((flag.clone(), tag)));
+            CONTEXT.with(|ctx| *ctx.borrow_mut() = Some((flag.clone(), tag, mode)));
             let module = GetModuleHandleW(ptr::null());
             let keyboard = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0);
             let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0);
@@ -92,9 +119,13 @@ impl Drop for ActivityMonitor {
 }
 fn observe(own: bool, tag: usize) {
     CONTEXT.with(|ctx| {
-        if let Some((stop, expected)) = &*ctx.borrow() {
+        if let Some((stop, expected, mode)) = &*ctx.borrow() {
             if !own || tag != *expected {
-                stop.store(true, Ordering::SeqCst);
+                match mode {
+                    Mode::Terminal => stop.store(true, Ordering::SeqCst),
+                    // Never zero, so "observed" stays distinguishable from "none".
+                    Mode::Observe => LAST_HOST_INPUT.store(now_ms().max(1), Ordering::SeqCst),
+                }
             }
         }
     });

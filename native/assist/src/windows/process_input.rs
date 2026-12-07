@@ -147,6 +147,9 @@ pub struct ProcessInput {
     cleanup: WindowsBackend,
     probe: bool,
     mirror: Ledger,
+    /// Shared control: the guardian-side observer that feeds host priority.
+    /// It records host input time only; it can never stop or revoke input.
+    _host: Option<super::activity::ActivityMonitor>,
 }
 /// Retain the exact created process through startup failure and terminal fencing.
 /// EOF revokes ordinary work; the child's independent watchdog/cleanup path owns
@@ -304,7 +307,7 @@ impl ProcessInput {
         // Deterministic cancellation at the actual creation/adoption/ARM boundary.
         // The same production constructor must retain its failed-startup owner.
         stop.revoke()?;
-        if Self::from_monitored(managed, 123).err() != Some("custody-refused") {
+        if Self::from_monitored(managed, 123, false).err() != Some("custody-refused") {
             return Err("probe-cancel-failed");
         }
         Ok(pid)
@@ -367,7 +370,7 @@ impl ProcessInput {
         if process.pipe.is_none() {
             return Err("executor-pipe");
         }
-        Self::from_transport(process, output?, tag, probe)
+        Self::from_transport(process, output?, tag, probe, false)
     }
     pub(crate) fn spawn_monitored(
         client: &Arc<custody::Client>,
@@ -376,12 +379,14 @@ impl ProcessInput {
         owner: usize,
         stop: Arc<super::process_tree::StopEvent>,
     ) -> Result<Self, &'static str> {
+        let shared = registration.shared;
         let custody = client.spawn(registration, tag, owner, stop)?;
-        Self::from_monitored(custody, tag)
+        Self::from_monitored(custody, tag, shared)
     }
     pub(crate) fn from_monitored(
         mut custody: custody::Managed,
         tag: usize,
+        shared: bool,
     ) -> Result<Self, &'static str> {
         let probe = custody.probe();
         let stop = custody.stop_event();
@@ -397,14 +402,16 @@ impl ProcessInput {
         };
         // The retained ProcessInput guard exists before ARM can reach the child.
         process.custody.as_ref().ok_or("custody-required")?.arm()?;
-        Self::from_transport(process, output, tag, probe)
+        Self::from_transport(process, output, tag, probe, shared)
     }
     fn from_transport(
         mut process: ExecutorProcess,
         output: impl std::io::Read + Send + 'static,
         tag: usize,
         probe: bool,
+        shared: bool,
     ) -> Result<Self, &'static str> {
+        let shared = shared && !probe && cfg!(feature = "native-shared-control");
         let (send, replies) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
             let mut output = output;
@@ -429,14 +436,26 @@ impl ProcessInput {
         if ready.sequence != u32::MAX || !ready.accepted {
             return Err("executor-start");
         }
+        // Start host observation before the first Step can be admitted. If the
+        // observer is unavailable, shared startup fails like any other startup.
+        let host = if shared {
+            Some(super::activity::ActivityMonitor::observe(tag)?)
+        } else {
+            None
+        };
         process.startup_only = false;
         Ok(Self {
             process,
             replies,
             sequence: 0,
-            cleanup: WindowsBackend::new(tag),
+            cleanup: if shared {
+                WindowsBackend::shared(tag)
+            } else {
+                WindowsBackend::new(tag)
+            },
             probe,
             mirror: Ledger::default(),
+            _host: host,
         })
     }
     fn terminate(&mut self) -> Result<(), &'static str> {
@@ -495,6 +514,17 @@ impl Backend for ProcessInput {
             return Ok(());
         }
         self.cleanup.prepare()
+    }
+    fn host_priority(
+        &mut self,
+        source: &Source,
+        action: &Action,
+        owned: &Ledger,
+    ) -> Result<(), &'static str> {
+        if self.probe || self.process.fenced {
+            return Ok(());
+        }
+        self.cleanup.host_priority(source, action, owned)
     }
     fn validate(
         &mut self,
@@ -598,7 +628,7 @@ pub fn run_child(
     if let Some(nonce) = &terminal_nonce {
         crate::grant::decode::<32>(nonce)?;
     }
-    run_engine(parent, tag, true, None, terminal_nonce, None, None)
+    run_engine(parent, tag, true, None, terminal_nonce, None, None, false)
 }
 /// Only the validated monitor can create this role, supply its sealed source,
 /// and send ARM on the dedicated inherited pipe. Ordinary Step cannot arm it.
@@ -683,8 +713,10 @@ pub fn run_owned_child(parent_pid: u32, probe: bool) -> Result<(), &'static str>
         Some(spec.nonce),
         Some(spec.source),
         Some(receive),
+        spec.shared && !probe,
     )
 }
+#[allow(clippy::too_many_arguments)]
 fn run_engine(
     parent: Parent,
     tag: usize,
@@ -693,11 +725,14 @@ fn run_engine(
     terminal_nonce: Option<String>,
     sealed_source: Option<Source>,
     arm: Option<mpsc::Receiver<Result<(), &'static str>>>,
+    shared: bool,
 ) -> Result<(), &'static str> {
+    // Shared control: host input neither stops this executor nor blocks startup.
+    let shared = shared && cfg!(feature = "native-shared-control");
     let parent_pid = parent.pid();
     let stop = Arc::new(AtomicBool::new(false));
     let source = Arc::new(Mutex::new(None::<Source>));
-    let input = Arc::new(Mutex::new(ChildInput::new(tag)));
+    let input = Arc::new(Mutex::new(ChildInput::new(tag, shared)));
     let (sender, receive) = mpsc::sync_channel(1);
     let read_stop = stop.clone();
     std::thread::spawn(move || {
@@ -798,12 +833,14 @@ fn run_engine(
                 }
             }
         }
-        let _activity = if probe {
+        // Terminal mode: the first host input ends this executor. Shared mode
+        // has no terminal monitor; the guardian observes host input instead.
+        let _activity = if probe || shared {
             None
         } else {
             Some(super::activity::ActivityMonitor::start(stop.clone(), tag)?)
         };
-        if !probe && !super::input::local_input_idle() {
+        if !probe && !shared && !super::input::local_input_idle() {
             stop.store(true, Ordering::SeqCst);
             return Err("local-input-held");
         }

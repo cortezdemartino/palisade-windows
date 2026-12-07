@@ -13,6 +13,8 @@ native-input = []
 native-resources = []
 native-clipboard-extended = ["native-resources"]
 native-file-transfer = ["native-resources"]
+# TeamViewer-style shared control (docs/ASSIST-SHARED-CONTROL.md). Off by default.
+native-shared-control = ["native-input"]
 
 [dependencies]
 base64 = "=0.22.1"

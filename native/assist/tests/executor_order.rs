@@ -285,6 +285,52 @@ fn unicode_partial_failure_and_stop_keep_write_ahead_fenced_cleanup() {
     }
 }
 #[test]
+fn shared_control_host_priority_drops_presses_without_revoking_and_always_delivers_releases() {
+    let (mut gate, grant, now, t) = fixture();
+    let trace = Rc::new(RefCell::new(Trace::default()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut executor = Executor::new(Fake(trace.clone()), stop.clone(), true);
+    let mut sequence = 0;
+    let mut key = |down| {
+        let mut m = message(&grant, "key", json!({"code":"KeyA","down":down}));
+        m.sequence = sequence;
+        sequence += 1;
+        m
+    };
+    let mut send = |gate: &mut SessionGate, m: &palisade_assist_guardian::input::Message| {
+        let permit = gate.permit(m, 1, now, t)?;
+        executor.dispatch(permit, gate, &source(), &m.action, || Ok((now, t)))?;
+        Ok::<bool, &'static str>(executor.held())
+    };
+    // The host is typing: the helper's press is dropped, nothing is planned,
+    // mirrored or applied, and neither the gate nor the executor is revoked.
+    // The dropped packet still consumes its sequence number, like stale input.
+    trace.borrow_mut().host_busy = true;
+    assert_eq!(send(&mut gate, &key(true)), Err("host-priority"));
+    assert!(!stop.load(Ordering::SeqCst));
+    assert_eq!(trace.borrow().applied, 0);
+    assert!(
+        !trace
+            .borrow()
+            .events
+            .iter()
+            .any(|e| e.starts_with("intent") || e == "fence")
+    );
+    // The host pauses: the same grant keeps working without new consent.
+    trace.borrow_mut().host_busy = false;
+    assert_eq!(send(&mut gate, &key(true)), Ok(true));
+    // The host is busy again, but the helper's release is never dropped.
+    trace.borrow_mut().host_busy = true;
+    assert_eq!(send(&mut gate, &key(false)), Ok(false));
+    assert_eq!(trace.borrow().applied, 2);
+    assert!(!stop.load(Ordering::SeqCst));
+    // Any other refusal keeps its terminal behavior.
+    trace.borrow_mut().host_busy = false;
+    trace.borrow_mut().fail_at = Some(3);
+    assert_eq!(send(&mut gate, &key(true)), Err("partial-write"));
+    assert!(stop.load(Ordering::SeqCst));
+}
+#[test]
 fn authorized_peer_age_drops_stale_down_but_delivers_owned_stale_up() {
     use palisade_assist_guardian::input::parse_profile2;
     let (mut gate, grant, now, _) = fixture();
@@ -352,12 +398,27 @@ struct Trace {
     clock_delay: u64,
     stop_on_intent: Option<Arc<AtomicBool>>,
     stop_after_apply: Option<(usize, Arc<AtomicBool>)>,
+    /// Shared control: the host is using the mouse or keyboard right now.
+    host_busy: bool,
 }
 struct Fake(Rc<RefCell<Trace>>);
 impl Backend for Fake {
     fn prepare(&mut self) -> Result<(), &'static str> {
         self.0.borrow_mut().events.push("prepare".into());
         Ok(())
+    }
+    fn host_priority(
+        &mut self,
+        _: &Source,
+        action: &Action,
+        _: &Ledger,
+    ) -> Result<(), &'static str> {
+        use palisade_assist_guardian::shared_control::{HostState, admit};
+        let host = HostState {
+            recent: self.0.borrow().host_busy,
+            ..HostState::default()
+        };
+        admit(action, host)
     }
     fn validate(&mut self, _: &Source, _: &Action, _: &Ledger) -> Result<(), &'static str> {
         Ok(())

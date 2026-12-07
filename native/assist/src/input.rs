@@ -345,12 +345,30 @@ pub enum InputProfile {
     Legacy,
     Profile2,
 }
-/// A discarded stale event was handled without execution. Keep the native peer
-/// open so a subsequent owned UP can arrive; every other refusal remains fatal.
+/// A discarded stale event, or a shared-control action dropped for host
+/// priority, was handled without execution. Keep the native peer open so a
+/// subsequent owned UP can arrive; every other refusal remains fatal.
 pub fn packet_result(result: Result<(), &'static str>) -> Result<(), &'static str> {
     match result {
         Err("stale-input") => Ok(()),
+        Err(crate::shared_control::HOST_PRIORITY) => Ok(()),
         other => other,
+    }
+}
+#[cfg(test)]
+mod packet_result_tests {
+    #[test]
+    fn host_priority_and_stale_input_keep_the_peer_open_and_other_refusals_stay_fatal() {
+        assert_eq!(super::packet_result(Err("stale-input")), Ok(()));
+        assert_eq!(
+            super::packet_result(Err(crate::shared_control::HOST_PRIORITY)),
+            Ok(())
+        );
+        assert_eq!(
+            super::packet_result(Err("local-input-held")),
+            Err("local-input-held")
+        );
+        assert_eq!(super::packet_result(Err("revoked")), Err("revoked"));
     }
 }
 impl Profile2Message {

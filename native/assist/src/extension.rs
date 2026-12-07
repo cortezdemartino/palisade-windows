@@ -34,6 +34,13 @@ pub enum SyncState {
     On,
     Off,
 }
+/// Highest negotiable version. Version 4 is version 3 plus `sharedControl`
+/// (docs/ASSIST-SHARED-CONTROL.md) and exists only with that build feature.
+pub const MAX_VERSION: u8 = if cfg!(feature = "native-shared-control") {
+    4
+} else {
+    3
+};
 impl Operation {
     pub fn safety(&self) -> bool {
         matches!(
@@ -46,7 +53,7 @@ impl Operation {
         )
     }
     pub fn validate(&self, version: u8) -> Result<(), Error> {
-        if !(1..=3).contains(&version) {
+        if !(1..=MAX_VERSION).contains(&version) {
             return Err(Error::UnsupportedVersion);
         }
         let token = |v: &str| crate::grant::token(v, 8, 128);
@@ -174,5 +181,18 @@ mod tests {
         };
         assert!(op.validate(1).is_ok());
         assert!(op.validate(3).is_err());
+    }
+    #[test]
+    fn version_4_envelopes_exist_only_with_the_shared_control_feature() {
+        let op: Operation = serde_json::from_str(
+            r#"{"op":"resource.sync","session":"session_01","grantId":"grant_0001","state":"off"}"#,
+        )
+        .unwrap();
+        assert!(op.validate(3).is_ok());
+        assert_eq!(
+            op.validate(4).is_ok(),
+            cfg!(feature = "native-shared-control")
+        );
+        assert!(op.validate(5).is_err());
     }
 }

@@ -31,6 +31,9 @@ pub(crate) struct Registration {
     pub execution: u64,
     pub source: Source,
     pub source_key: Option<super::super::source_stop::SourceKey>,
+    /// Shared control for this generation, fixed at reservation. Default terminal.
+    #[serde(default)]
+    pub shared: bool,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", deny_unknown_fields, rename_all = "kebab-case")]
@@ -107,6 +110,9 @@ pub(super) struct Bootstrap {
     pub arm: usize,
     pub source: Source,
     pub source_stop: usize,
+    /// Copied from the registration by the monitor. Default terminal.
+    #[serde(default)]
+    pub shared: bool,
 }
 fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, &'static str> {
     serde_json::to_vec(value).map_err(|_| "custody-encoding")
@@ -1124,6 +1130,7 @@ fn handle(
                 source_stop: source_read
                     .as_ref()
                     .map_or(0, |source| source.as_raw_handle() as usize),
+                shared: registration.shared,
             };
             // Publish the original owner before bootstrap/query/transfer can fail.
             let result = (|| {
