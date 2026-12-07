@@ -4,11 +4,16 @@
 
 | Track | Windows SHA | Web SHA | Physical status |
 | --- | --- | --- | --- |
-| Current main | 5d2daf8b86f643997f8c99768b04ccabd96d37b1 | 8004d999964bf01375bf794098b54ef1cb7f8679 | Blocked — Environment |
+| Current candidate (December 7) | 2a5911229d4cb5fb0aa0b2a2187a8b5d83c55070 | f3b355c (deployed 2026-12-07 00:58Z; `main` is 8c09eaba1ff4a9191a41a07fc621d675bffad4f1, a release-record commit with no app change) | Blocked — Environment |
+| Previous candidate (December 6) | 5d2daf8b86f643997f8c99768b04ccabd96d37b1 | 8004d999964bf01375bf794098b54ef1cb7f8679 (served as 530f66f) | Superseded, never physically run |
 | A · Phase 05 FILE | 5b36a9ef2929160a4df157c7c71d6994642001d0 | 0558d1678167b734bcc484765dee9c678670caa9 | Not Verified |
 | B · Phase 04 CLIP | d64a0539920e60585febc370bf6760c607315941 | 7e07104338f68f091b4780e8d55bc761bd4a733f | Not Verified |
 
-All six source revisions resolved on December 6, 2026. Historical runs require original verified artifacts and matching configuration. The [Phase 07 package record](../assist-final-8/07-candidate-manifest.md) documents different build origins. The [ordinary Windows CI artifact](https://github.com/cortezdemartino/palisade-windows/actions/runs/47622111343/artifacts/15976109070) reports archive SHA-256 a238a564c0a3b0b69d9ae645f5ee4083cab5654740cf53dbf9a79da318a8ea10. Obtain the exact approved installer, helper, archive and served Web digests before testing.
+Current Windows CI: [Windows build run 47654558544](https://github.com/cortezdemartino/palisade-windows/actions/runs/47654558544) passed on 2a59112, including native guardian, native update trust, the Rust dependency audit, the tests and packaged-control verification. Artifact `palisade-windows-2a5911229d4cb5fb0aa0b2a2187a8b5d83c55070` has digest sha256:bbf2cfabec249916f1cff0eb3d93c459488e041ff757e3bf19d13435cb487519. That is the archive digest, not an approved installer digest.
+
+Web deployment qualification as recorded in project-palisade `docs/RELEASE-NOTES.md` and `docs/16-RELEASE-CHECKLIST.md`: 8004d99 finished its r11 full High-tier run, with every non-#81 failure rerun in isolation. It was deployed on 2026-12-06 14:08Z as 530f66f, whose difference is a test-only change. f3b355c passed r12 with no accepted known failures and was deployed on 2026-12-07 00:58Z. Both records list signed-in production smoke and physical devices as Not Verified. These are managed-host pipeline results, not real-device acceptance. The served bundle digest is not recorded in either entry.
+
+The December 6 source revisions resolved on December 6, 2026. Historical runs require original verified artifacts and matching configuration. The [Phase 07 package record](../assist-final-8/07-candidate-manifest.md) documents different build origins. The [ordinary Windows CI artifact](https://github.com/cortezdemartino/palisade-windows/actions/runs/47622111343/artifacts/15976109070) reports archive SHA-256 a238a564c0a3b0b69d9ae645f5ee4083cab5654740cf53dbf9a79da318a8ea10. Obtain the exact approved installer, helper, archive and served Web digests before testing.
 
 ## Windows and cross-client results
 
@@ -160,7 +165,17 @@ Blocked — Environment. Both repositories and current candidate. [Windows #5](h
 
 ### WEB-10 · GPU VISUAL THEMES
 
-**Status** Blocked — Environment. **Issue** [Web #121](https://github.com/cortezdemartino/project-palisade/issues/121). **Related** —.
+**Status** Ready for Physical Test, needing a signed-in isolated test account. **Issue** [Web #121](https://github.com/cortezdemartino/project-palisade/issues/121). **Related** WEB-12 (touch), WEB-14 (voice call), WEB-22 (desktop resources).
+
+**Named checks from #121 (docs/75 §7, §13).** Use a test account on a build that contains docs/75 (f3b355c does).
+1. In Appearance → Themes, apply Cyberpunk, Glacier, Synthwave and Holographic in turn. Check the frosted panels, the glow on the selected channel and Server, and the animated background.
+2. In Appearance → Animation, try Balanced and then Enhanced. Scroll a busy channel and drag a floating window. Record any stutter, with the frame-time measurement.
+3. In Appearance → Backgrounds, choose an animated scene and join a voice call. The background must stop moving during the call, because "Pause decorative animation" is on by default.
+4. Repeat steps 2 and 3 on a phone or tablet where one is available.
+
+Without a GPU, Palisade detects software rendering and shows still backgrounds on Balanced. Results from the VPS cannot close this.
+
+**Equipment available December 7.** The owner's Windows 11 PC has an NVIDIA RTX 5060. The display mode read 2560×1440 and later 1920×1080 on December 7, so record the mode and scaling at run time. It is fit for the high-end GPU row, and for the high-DPI row once that is confirmed at run time. Low-end and midrange GPU comparisons need other hardware.
 
 
 
@@ -288,7 +303,9 @@ Ensure touch and pointer behavior do not break existing mouse/keyboard interacti
 
 ### WEB-13 · ACCESSIBILITY
 
-**Status** Blocked — Environment. **Issue** [Web #27](https://github.com/cortezdemartino/project-palisade/issues/27). **Related** —.
+**Status** Blocked — Environment. **Issue** [Web #27](https://github.com/cortezdemartino/project-palisade/issues/27), Windows part. **Related** CAP-40 (Assist UI accessibility and DPI).
+
+**Windows part from #27.** Use Windows High Contrast, plus NVDA or JAWS, with real browser zoom (not device emulation) at 100%, 200% and 400%. Cover the M4K inspector, the channel-creation summary, recovery, and the announcement/read-only composer listed in #27, as well as the areas below. Narrator is present on the owner's PC; NVDA and JAWS are not installed. Automated axe and viewport passes do not close this.
 
 
 
@@ -333,6 +350,8 @@ Do not assume that automated accessibility checks replace actual assistive-techn
 ### WEB-14 · REAL VOICE, VIDEO & SCREEN SHARE
 
 **Status** Blocked — Environment. **Issue** [Web #17](https://github.com/cortezdemartino/project-palisade/issues/17). **Related** WEB-16/17/19; physical sound reserved.
+
+**GPU part of #17.** Use a real camera and microphone, and screen sharing with hardware video encode/decode on a GPU-equipped PC. Record whether hardware acceleration was actually used, from the browser's media internals or WebRTC stats `encoderImplementation`/`decoderImplementation`, alongside CPU use. The owner's PC has no camera, so camera video needs another device.
 
 
 
@@ -641,6 +660,49 @@ Verify:
 
 Keep this separate from appearance synchronization because its data and behavioral consequences differ.
 
+### WEB-22 · DESKTOP WEB ON REAL HARDWARE: RESOURCES UNDER NORMAL USE
+
+**Status** Ready for Physical Test, needing a signed-in isolated test account. **Issue** [Web #122](https://github.com/cortezdemartino/project-palisade/issues/122), desktop part. **Related** WEB-10 (GPU), WEB-18 (Windows notifications and permission changes), WEB-19 (picker with a second person).
+
+**Hardware:** a physical Windows PC with a current Chromium and Firefox. The browser screen picker needs a second person on a second device (WEB-19). Real Windows notifications and permission grant/revoke go under WEB-18.
+
+**Procedure:** sign in to the isolated test deployment and use the client normally for 30 minutes: read and send in two channels, switch Servers, open settings, and run a 10-minute voice call. Sample each browser's task manager every 5 minutes for CPU, memory and process count. Record peak and steady-state values, idle versus active, and whether memory returns after you leave a call.
+
+**Expected:** no unbounded memory growth across the 30 minutes, idle CPU near zero with decorative animation paused, and no background activity after the tab is closed.
+
+**Evidence:** browser version, GPU and driver, served SHA and bundle digest, the sampled table, and a sanitized note of any outlier.
+
+## Windows desktop native items added December 7
+
+### WIN-TC · Testing Center crash detection and desktop telemetry (TC-02/TC-03)
+
+**Issue** [Web #92](https://github.com/cortezdemartino/project-palisade/issues/92). **Repository** palisade-windows (`src/diagnostics`, [DIAGNOSTICS.md](../DIAGNOSTICS.md)); the Rust client part is palisade-rust. **Related** CAP-39 (Testing Center records no sensitive data), WIN-L05/L07.
+
+**Procedure** (from #92): use a throwaway profile, and only a development or staging Testing Center, never production.
+1. Start from `main`.
+2. Close normally and restart. Expect `app.lifecycle` launch, ready and quit events and a `performance.measure` cold-start event, with no names, paths or message text.
+3. End the app with Task Manager and restart. Expect an inferred `unclean-exit` summary in `diagnostics\pending` with `correlationId` set, the "Palisade closed unexpectedly" prompt, and a `recover` event.
+4. Run it for more than 10 minutes. Expect memory, CPU and process-count samples.
+5. Optional: repeat steps 2 and 3 with the palisade-rust Windows CI build under `%LOCALAPPDATA%\PalisadeRustDev\diagnostics\queue`.
+
+**Status** Partial: steps 1–4 Passed on a physical Windows runtime with the unpackaged development build at 2a59112, on December 7, 2026 at 10:16–10:34 UTC ([evidence](evidence/2026-12-07-win-tc-92.md)). Step 5 is Not Verified. The installed signed package, real renderer/GPU/OOM and native-helper crashes, and consented submission to a development or staging Testing Center are Not Verified and need owner review. The evidence type is "physical runtime, development build", which does not close the case.
+
+### WIN-GPUI · Continue Anywhere and synced drafts in the native Rust/GPUI client
+
+**Status** Blocked — Implementation. **Issue** [Web #79](https://github.com/cortezdemartino/project-palisade/issues/79). **Repository** palisade-rust, which is outside the two campaign repositories. **Related** Web #72 and #75.
+
+This is not only a test. #79 lists three pieces of engineering work that come first:
+- repairing the native CI documentation step, whose p6 evidence hashes were recorded from uncommitted harness files;
+- account-actor continuity in `palisade-matrix/src/worker.rs`;
+- the GPUI surface.
+
+All of it needs a Windows machine with the native MSVC toolchain. The owner's PC has no MSVC Build Tools (installing them needs administrator approval), so neither the GPUI client nor `webrtc-sys` builds there yet. Once the work is implemented, the physical check is: sign in with the same test account on the native client and on Web, start a draft on one, and confirm it continues on the other. Cover conflict heads, tombstones and recovery-key replacement (#79, web `611506d`/`b2d5d1b`).
+
+### WIN-GATE · Windows native Assist endpoint privileged integration
+
+**Status** Blocked — Authorization. **Issue** [Web #33](https://github.com/cortezdemartino/project-palisade/issues/33), with [Windows #5](https://github.com/cortezdemartino/palisade-windows/issues/5) for the equipment. **Related** WIN-I01–I05, WIN-Y01–Y04, WIN-C01/C02, ASSIST-ENROLL.
+
+This is a gate, not a test case. Owner architecture approval and the dormant-component review are recorded in #33; do not request them again. Installation, real input, real capture, production activation and release are not approved. The WIN input and capture rows above stay blocked until #33 records approval for named disposable devices and the Windows #5 equipment exists. Do not count it as an additional failure in aggregate reports.
 
 
 ## Hardware and environment matrix
@@ -660,7 +722,7 @@ Keep this separate from appearance synchronization because its data and behavior
 
 Run the [read-only local preflight](../../scripts/Get-DeviceQualificationPreflight.ps1) first. Attach sanitized outcome records keyed by case and candidate. Record UTC run time, operator/reviewer, SHA values and artifact SHA-256, device class, OS/browser, account class, environment, expected and actual results, status, evidence type and evidence reference. Preserve rejected results alongside retests. Keep account data, clipboard contents, sensitive screen captures, keys, tokens and private identifiers out of artifacts. Use the frozen Web acceptance evidence/readiness evaluator for WIN results and preserve its native evidence requirements.
 
-The register has 142 case/family rows, including 129 frozen and phase IDs, 12 Web families and one enrollment family. Related rows share coverage and retain separate outcomes. This is a row count. An atomic scenario or feature count across overlapping suites has not been established.
+The register has 145 case/family rows: 129 frozen and phase IDs, 13 Web families (WEB-10 to WEB-22), one enrollment family, and two Windows desktop items (WIN-TC and WIN-GPUI). WIN-GATE is a gate, not a case, and is not counted. Related rows share coverage and retain separate outcomes. This is a row count. An atomic scenario or feature count across overlapping suites has not been established.
 
 ## December 6 campaign disposition
 
@@ -671,3 +733,22 @@ Local preflight saw Windows 11 Home build 26300, an RTX 5060, two active monitor
 - Web dispatch and push workflow searches returned no runs for 8004d99. The repo documents managed-host verification while Actions is disabled. Current managed-host deployment qualification remains unverified.
 - The [previous defect ledger](../assist-final-8/07-defect-register.md) remains open where indicated. Installing locked Electron dependencies and setting the nested test reporter explicitly to TAP resolved the four local JS failures. The focused Manager run passed all 3 tests and the full retest passed all 323. The missing linker remains an environment finding.
 - Release blocked. Complete exact-package verification, approved isolated endpoint testing, native Stop and protected-desktop checks, Web device testing and independent safety review. Any limited preview requires separate approval.
+
+## December 7 campaign disposition
+
+Candidates: Windows 2a59112 and Web f3b355c (deployed). The [preflight](evidence/2026-12-07-preflight.json) shows the owner's Windows 11 PC with:
+- one active monitor, whose mode changed between 2560×1440 and 1920×1080 during the session;
+- no touchscreen and no camera;
+- Narrator only, with no NVDA or JAWS;
+- Edge and Firefox;
+- no MSVC linker.
+
+This PC is the owner's personal desktop. It is not a disposable Assist endpoint, so no native input, capture, clipboard, file or Assist actuation was run on it.
+
+- **Physical results this campaign:** WIN-TC steps 1–4 passed (development build; see WIN-TC). All other rows are unchanged. The WIN, CLIP, FILE, CAP and Web physical pass counts remain zero. WIN-Y01–Y04 remain Blocked — Safety.
+- **Windows JavaScript on real Windows:** `node --test tests/*.test.cjs` passed 323/323 at 2a59112 with Node 24.23.0, after `npm ci`.
+- **Windows Rust on real Windows:** Blocked — Environment. A per-user Rust 1.98.1 install with the gnu host could not link its build scripts (no MinGW `dlltool`/linker). Installing the MSVC Build Tools needs administrator approval, which was not available during the unattended run. Windows CI run 47654558544 passed the native guardian and update verification on the same SHA.
+- **Web deployment qualification:** the 8004d99 run (r11) is complete. It was deployed as 530f66f, then superseded by f3b355c (r12, deployed 2026-12-07 00:58Z). Signed-in production smoke is Blocked — Authorization: there is no approved production test account, and none was used.
+- **Web physical families:** WEB-10 (GPU) and WEB-22 (desktop resources) are now Ready for Physical Test on the owner's PC. Both still need an isolated test deployment with a disposable account (#122). No signed-in Web test was run.
+- **New entries:** WEB-22, WIN-TC (#92), WIN-GPUI (#79) and WIN-GATE (#33). The theme, NVDA/JAWS and hardware-video specifics from #121, #27 and #17 were folded into WEB-10, WEB-13 and WEB-14.
+- **Defects:** none reproduced. The preflight script now reports logical display geometry with physical modes, device-node counts, cameras, screen readers, browsers, the native toolchain and drift from `origin/main`. It is still read-only.

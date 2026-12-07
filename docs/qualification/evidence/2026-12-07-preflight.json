@@ -1,0 +1,64 @@
+{
+    "recordedAtUtc":  "2026-12-07T10:21:37.2252291Z",
+    "evidenceType":  "environment-preflight",
+    "windowsSha":  "2a5911229d4cb5fb0aa0b2a2187a8b5d83c55070",
+    "webSha":  "8c09eaba1ff4a9191a41a07fc621d675bffad4f1",
+    "os":  "Microsoft Windows 11 Home",
+    "osVersion":  "10.0.26300",
+    "architecture":  "64-bit",
+    "gpu":  [
+                {
+                    "model":  "NVIDIA GeForce RTX 5060",
+                    "driverVersion":  "32.0.16.2140",
+                    "physicalMode":  "1920x1080"
+                }
+            ],
+    "activeMonitorCount":  1,
+    "touchscreenReported":  false,
+    "windowsUpstream":  {
+                            "originMain":  "2a5911229d4cb5fb0aa0b2a2187a8b5d83c55070",
+                            "commitsBehindOriginMain":  0
+                        },
+    "webUpstream":  {
+                        "originMain":  "8c09eaba1ff4a9191a41a07fc621d675bffad4f1",
+                        "commitsBehindOriginMain":  0
+                    },
+    "logicalDisplays":  [
+                            {
+                                "primary":  true,
+                                "x":  0,
+                                "y":  0,
+                                "width":  1920,
+                                "height":  1080,
+                                "portrait":  false,
+                                "negativeOrigin":  false
+                            }
+                        ],
+    "cameraCount":  0,
+    "keyboardDeviceNodes":  6,
+    "pointingDeviceNodes":  2,
+    "audioEndpointCount":  9,
+    "screenReaders":  {
+                          "narrator":  true,
+                          "nvda":  false,
+                          "jaws":  false
+                      },
+    "highContrastActive":  false,
+    "browsers":  {
+                     "edge":  true,
+                     "chrome":  false,
+                     "firefox":  true
+                 },
+    "toolchain":  {
+                      "git":  true,
+                      "node":  true,
+                      "cargo":  false,
+                      "msvcLinker":  false
+                  },
+    "artifactHashes":  [
+
+                       ],
+    "exactArtifactsSupplied":  false,
+    "deviceAndCandidateApproval":  "manual verification required",
+    "isolatedBrowserIssuerAndServices":  "manual verification required"
+}
