@@ -8,6 +8,8 @@ const { verifyGuardian } = require('./guardian.cjs');
 const nativeProtocol = require('./native-protocol.cjs');
 const privatePeer = require('./private-peer.cjs');
 const extension = require('./native-extension.cjs');
+// Highest extension version the pinned Web contract defines (4 once the shared-control contract is synced).
+const EXT_MAX_VERSION = extension.EXT_VERSION_4 || extension.EXT_VERSION_3;
 const PROTOCOL = 'palisade.assist.live', MAX_FRAME = 65_536, CAPACITY = 8;
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const exact = (v, fields) => v && typeof v === 'object' && !Array.isArray(v) &&
@@ -153,7 +155,7 @@ async function openLiveChannel({ binary, manifestFile, lifecycle, probe = false,
       try {
         const parsed = extension.parseExtResponse({ p: extension.EXT_PROTOCOL, v: entry.operation.op === 'ext.hello' ? 1 : entry.version,
           id: 'private_reply', ...(answer.outcome === 'ok' ? { ok: true, result: answer.result } : { ok: false, error: answer.code }) },
-          entry.operation.op, entry.operation.op === 'ext.hello' ? 3 : entry.version);
+          entry.operation.op, entry.operation.op === 'ext.hello' ? EXT_MAX_VERSION : entry.version);
         return answer.outcome === 'error' || (answer.outcome === 'ok' &&
           (entry.operation.op !== 'ext.hello' || entry.operation.versions.includes(parsed.result.version)));
       } catch { return false; }

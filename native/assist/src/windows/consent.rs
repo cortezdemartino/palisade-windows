@@ -93,7 +93,16 @@ pub struct Prompt {
     grant_id: String,
     delivered: bool,
     cleanup_failed: bool,
+    shared: Arc<AtomicBool>,
 }
+/// Text of the shared-control choice shown after the host allows input.
+pub(crate) fn shared_choice_text(helper_account: &str, helper_device: &str) -> String {
+    format!(
+        "How should {helper_account} (device {helper_device}) control this PC?\r\n\r\nShared control: you and the helper can both use the mouse and keyboard. Your own input never ends the helper's control; while you are using them, the helper's input waits.\r\n\r\nOnly the helper: control ends as soon as you touch your mouse or keyboard (the default).\r\n\r\nIn both modes, Stop Assist or Ctrl+Alt+Shift+F10 ends control, and the lock screen or a UAC prompt ends input."
+    )
+}
+pub(crate) const SHARED_CHOICE_ALLOW: &str = "Let us both use the mouse and keyboard";
+pub(crate) const SHARED_CHOICE_DENY: &str = "Only the helper";
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -143,6 +152,7 @@ impl Prompt {
         current_source: Option<Arc<Mutex<Source>>>,
         session_stop: impl Into<crate::cancellation::SessionStop>,
         input_stop: Arc<AtomicBool>,
+        offer_shared: bool,
     ) -> Result<Self, &'static str> {
         let session_stop = session_stop.into();
         if session_stop.is_stopped() {
@@ -205,17 +215,44 @@ impl Prompt {
         let output = result.clone();
         let retained_gate = gate.clone();
         let retained_id = grant.grant_id.clone();
+        let shared = Arc::new(AtomicBool::new(false));
+        let chose_shared = shared.clone();
+        let offer_shared = input && offer_shared && cfg!(feature = "native-shared-control");
+        let shared_text = shared_choice_text(&grant.helper_account, &grant.helper_device);
         let worker = thread::spawn(move || {
             let context = Context {
                 cancel: flag.clone(),
                 session_stop: Some(session_stop.clone()),
-                input_stop: input.then_some(input_stop),
+                input_stop: input.then_some(input_stop.clone()),
                 result: Arc::new(Mutex::new(None)),
                 until: Instant::now() + Duration::from_secs(60),
                 alive: Cell::new(false),
                 approval: Cell::new(ApprovalGesture::default()),
             };
             let approved = unsafe { show(&context, &text, "Allow this session") };
+            if approved && offer_shared {
+                // A separate prompt with the same hardened gesture rules: only a
+                // fresh hardware press on its Allow button chooses shared mode.
+                // Deny, close, timeout or cancellation keep terminal mode.
+                let choice = Context {
+                    cancel: flag.clone(),
+                    session_stop: Some(session_stop.clone()),
+                    input_stop: Some(input_stop),
+                    result: Arc::new(Mutex::new(None)),
+                    until: Instant::now() + Duration::from_secs(60),
+                    alive: Cell::new(false),
+                    approval: Cell::new(ApprovalGesture::default()),
+                };
+                let both = unsafe {
+                    show_labeled(
+                        &choice,
+                        &shared_text,
+                        SHARED_CHOICE_ALLOW,
+                        SHARED_CHOICE_DENY,
+                    )
+                };
+                chose_shared.store(both, Ordering::SeqCst);
+            }
             if approved {
                 let accept = (|| {
                     let mut guard = gate.lock().map_err(|_| "endpoint-failed")?;
@@ -258,7 +295,13 @@ impl Prompt {
             grant_id: retained_id,
             delivered: false,
             cleanup_failed: false,
+            shared,
         })
+    }
+    /// The host chose shared control in this consent. Meaningful only once the
+    /// decision is `Allowed`; false for every other capability and outcome.
+    pub fn chose_shared(&self) -> bool {
+        self.shared.load(Ordering::SeqCst)
     }
     pub fn decision(&self) -> Decision {
         self.result
@@ -954,6 +997,21 @@ unsafe extern "system" fn procedure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_choice_names_the_helper_both_modes_and_every_stop_path() {
+        let text = shared_choice_text("helper@example.test", "Laptop");
+        assert!(text.contains("helper@example.test (device Laptop)"));
+        assert!(text.contains("Shared control"));
+        assert!(text.contains("Only the helper"));
+        assert!(text.contains("(the default)"));
+        assert!(text.contains("Stop Assist or Ctrl+Alt+Shift+F10"));
+        assert!(text.contains("UAC"));
+        assert_eq!(
+            SHARED_CHOICE_ALLOW,
+            "Let us both use the mouse and keyboard"
+        );
+        assert_eq!(SHARED_CHOICE_DENY, "Only the helper");
+    }
     #[test]
     fn resource_confirmation_tests_refuse_before_showing_ui() {
         let _serial = super::super::input_owner::APPROVAL_TEST_LOCK

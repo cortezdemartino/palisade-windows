@@ -5,6 +5,8 @@ const { performance } = require("node:perf_hooks");
 const { isPalisadeUrl, PALISADE_ORIGIN } = require("../security-policy.cjs");
 const protocol = require("./native-protocol.cjs");
 const extension = require("./native-extension.cjs");
+// Highest extension version the pinned Web contract defines (4 once the shared-control contract is synced).
+const EXT_MAX_VERSION = extension.EXT_VERSION_4 || extension.EXT_VERSION_3;
 const CHANNELS = Object.freeze({
   connect: "palisade:assist-native-connect",
   request: "palisade:assist-native-request",
@@ -97,7 +99,7 @@ function installNativeBridge(
         : { ...envelope, ok: true, result },
     );
     if (ext) {
-      extension.parseExtResponse(text, op, op === 'ext.hello' ? 3 : version);
+      extension.parseExtResponse(text, op, op === 'ext.hello' ? EXT_MAX_VERSION : version);
       if (!error && op === 'ext.hello' && offered && !offered.includes(result.version)) throw Error('Unoffered extension version');
     } else protocol.parseResponse(text, op);
     return text;

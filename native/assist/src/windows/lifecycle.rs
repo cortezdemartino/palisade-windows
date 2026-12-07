@@ -4,11 +4,53 @@ use std::{
     ptr,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
     thread,
 };
+
+/// Host-side "being controlled" indicator for shared control. It watches the
+/// runtime's own flags, so Stop, revocation, input suspension and runtime drop
+/// all hide it without separate bookkeeping on each terminal path.
+struct Indicator {
+    generation: u64,
+    name: String,
+    shared: Weak<AtomicBool>,
+    input_stop: Weak<AtomicBool>,
+}
+static INDICATOR: Mutex<Option<Indicator>> = Mutex::new(None);
+static INDICATOR_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Shows "<name> is controlling this PC with you" in the Stop window while
+/// `shared` is true and `input_stop` is false and both are still alive.
+pub(crate) fn indicate_shared_control(
+    name: &str,
+    shared: &Arc<AtomicBool>,
+    input_stop: &Arc<AtomicBool>,
+) {
+    let generation = INDICATOR_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    *INDICATOR.lock().unwrap_or_else(|p| p.into_inner()) = Some(Indicator {
+        generation,
+        name: name.into(),
+        shared: Arc::downgrade(shared),
+        input_stop: Arc::downgrade(input_stop),
+    });
+}
+
+pub(crate) fn shared_control_label(name: &str) -> String {
+    format!("{name} is controlling this PC with you. Stop Assist ends it.")
+}
+
+/// The live indicator: its generation and text, or None for the default label.
+fn indicator_state() -> Option<(u64, String)> {
+    let guard = INDICATOR.lock().unwrap_or_else(|p| p.into_inner());
+    let indicator = guard.as_ref()?;
+    let shared = indicator.shared.upgrade()?;
+    let input_stop = indicator.input_stop.upgrade()?;
+    (shared.load(Ordering::SeqCst) && !input_stop.load(Ordering::SeqCst))
+        .then(|| (indicator.generation, shared_control_label(&indicator.name)))
+}
 use windows_sys::{
     Win32::{
         Foundation::*,
@@ -30,6 +72,16 @@ struct Context {
     stop: Arc<AtomicBool>,
     executors: Arc<ExecutorStops>,
     alive: Cell<bool>,
+    label: Cell<HWND>,
+    /// Indicator generation currently shown; 0 is the default label.
+    shown: Cell<u64>,
+}
+fn default_label() -> *const u16 {
+    if cfg!(feature = "native-input") {
+        w!("Session permissions end on Stop Assist.")
+    } else {
+        w!("Native control is disabled in this build.")
+    }
 }
 #[derive(Default)]
 struct ExecutorStops(Mutex<Vec<Weak<StopEvent>>>);
@@ -84,6 +136,8 @@ impl NativeStop {
                 stop: thread_stop,
                 executors: thread_executors,
                 alive: Cell::new(false),
+                label: Cell::new(ptr::null_mut()),
+                shown: Cell::new(0),
             };
             let context_pointer = (&context as *const Context).cast_mut();
             let hwnd = CreateWindowExW(
@@ -133,21 +187,19 @@ impl NativeStop {
             let label = CreateWindowExW(
                 0,
                 w!("STATIC"),
-                if cfg!(feature = "native-input") {
-                    w!("Session permissions end on Stop Assist.")
-                } else {
-                    w!("Native control is disabled in this build.")
-                },
-                WS_CHILD | WS_VISIBLE,
+                default_label(),
+                // SS_ENDELLIPSIS keeps a long helper name on one line.
+                WS_CHILD | WS_VISIBLE | 0x4000,
                 16,
                 12,
                 380,
                 24,
                 hwnd,
-                ptr::null_mut(),
+                2usize as HMENU,
                 module,
                 ptr::null(),
             );
+            context.label.set(label);
             let button = CreateWindowExW(
                 0,
                 w!("BUTTON"),
@@ -298,6 +350,26 @@ unsafe extern "system" fn window_proc(
                 return 1;
             }
         }
+        if message == WM_TIMER && !context.is_null() {
+            let label = (*context).label.get();
+            if !label.is_null() {
+                let state = indicator_state();
+                let generation = state.as_ref().map_or(0, |(g, _)| *g);
+                if generation != (*context).shown.get() {
+                    match &state {
+                        Some((_, text)) => {
+                            let text: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+                            SetWindowTextW(label, text.as_ptr());
+                        }
+                        None => {
+                            SetWindowTextW(label, default_label());
+                        }
+                    }
+                    (*context).shown.set(generation);
+                }
+            }
+            return 0;
+        }
         if message == WM_DESTROY {
             PostQuitMessage(0);
             return 0;
@@ -369,6 +441,31 @@ mod tests {
         surface.post(WM_CLOSE);
         drop(surface);
         assert!(stop.load(Ordering::SeqCst));
+    }
+    #[test]
+    fn shared_control_indicator_follows_runtime_flags_and_hides_on_every_end() {
+        let shared = Arc::new(AtomicBool::new(true));
+        let input_stop = Arc::new(AtomicBool::new(false));
+        indicate_shared_control("helper@example.test", &shared, &input_stop);
+        let (first, text) = indicator_state().unwrap();
+        assert_eq!(text, shared_control_label("helper@example.test"));
+        assert!(text.contains("is controlling this PC with you"));
+        // Terminal input stop (Stop, revoke, lock screen, any terminal error).
+        input_stop.store(true, Ordering::SeqCst);
+        assert!(indicator_state().is_none());
+        // A new generation re-points the indicator with a new generation number.
+        let next_stop = Arc::new(AtomicBool::new(false));
+        indicate_shared_control("helper@example.test", &shared, &next_stop);
+        let (second, _) = indicator_state().unwrap();
+        assert!(second > first);
+        // A terminal choice for a later consent.
+        shared.store(false, Ordering::SeqCst);
+        assert!(indicator_state().is_none());
+        shared.store(true, Ordering::SeqCst);
+        assert!(indicator_state().is_some());
+        // Runtime dropped.
+        drop(next_stop);
+        assert!(indicator_state().is_none());
     }
     #[test]
     fn native_message_pump_stops_without_renderer_or_pipe() {

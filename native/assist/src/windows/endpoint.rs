@@ -816,7 +816,7 @@ impl Endpoint {
             if self.sessions.len() >= 16 {
                 return Err(Error::Busy);
             }
-            let runtime = super::runtime::StreamRuntime::begin_with_profile(
+            let mut runtime = super::runtime::StreamRuntime::begin_with_profile(
                 EnrolledIdentity {
                     issuer,
                     identity: identity.clone(),
@@ -1193,7 +1193,7 @@ impl Endpoint {
                 )
                 .map_err(map_runtime_error)?;
             let resources = initial.resources().to_vec();
-            let runtime = super::runtime::StreamRuntime::begin_seeded(
+            let mut runtime = super::runtime::StreamRuntime::begin_seeded(
                 super::enrollment::EnrolledIdentity {
                     issuer,
                     identity,

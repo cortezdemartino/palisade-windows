@@ -1,6 +1,6 @@
 # Shared control (TeamViewer-style Assist)
 
-Status: **Native core implemented behind the off-by-default `native-shared-control` Cargo feature, verified by unit tests only.** The consent choice, Electron and Web are not done yet. Nothing is reviewed or physically qualified. See the [owner decision](evidence/2026-12-07-shared-control-decision.md) for what it accepts and what stays unchanged.
+Status: **Native core, host consent choice and host indicator implemented behind the off-by-default `native-shared-control` Cargo feature, verified by unit tests only.** The Electron sync of the Web v4 contract is blocked on the Web commit. Nothing is reviewed or physically qualified. See the [owner decision](evidence/2026-12-07-shared-control-decision.md) for what it accepts and what stays unchanged.
 
 ## Implementation status (December 7)
 
@@ -13,9 +13,13 @@ Status: **Native core implemented behind the off-by-default `native-shared-contr
 | Mode carried through `Registration` → monitor → `Bootstrap` → executor (`shared`, default terminal) | Done, serde defaults tested |
 | The executor skips the terminal monitor and the startup idle check in shared mode | Done |
 | Extension v4 with `sharedControl`, offered only with the feature. `sharedControl` is true only in a qualified input build | Done, tested in both feature sets |
-| Host consent choice (section 2) | **Not done.** Until it exists, a feature build enables shared mode whenever v4 is negotiated |
-| Electron bridge (`src/assist/native-extension.cjs` accepts only up to v3) and the host indicator | **Not done** |
-| Web helper v4, panel and fixtures (project-palisade) | **Not done** |
+| Host consent choice (section 2) | Done, text unit tested. After the host allows mouse or keyboard control, a second prompt asks "Let us both use the mouse and keyboard" or "Only the helper". It uses the same hardened Allow gesture as every consent prompt, and its default focus, Deny, close and timeout all keep terminal mode. Negotiating v4 now only *offers* the choice; the host's answer in each input consent sets the mode for input generations reserved after it. Dialog not physically tested |
+| Host indicator (section 6) | Done in the native guardian's always-on-top Stop window, not Electron, so the renderer can't hide it: "**Name** is controlling this PC with you. Stop Assist ends it." It watches the runtime's shared and input-stop flags, so every terminal path hides it. Logic unit tested; window not physically tested |
+| Electron bridge hello maximum | Done: `native-bridge.cjs` and `live-channel.cjs` take the maximum from the synced extension module (`EXT_VERSION_4`, else `EXT_VERSION_3`) instead of a hard-coded 3 |
+| Electron extension sync (`src/assist/native-extension.cjs` from the Web `extension.ts`) | **Blocked.** The Web v4 commit is not on GitHub yet. Until it is synced, Electron still accepts only up to v3, so the bridge never negotiates v4 |
+| Web helper v4, panel and fixtures (project-palisade) | Reported done elsewhere; not yet published or pinned here |
+
+**Known gap.** `sharedControl: true` in the hello answer means the endpoint *offers* shared control. The host may still choose "Only the helper", and the helper is not told. Until there is a signal for the host's choice, the Web label can say "shared" while the session is in terminal mode, and the session then ends on host input as it does today.
 
 Do not ship a build with `native-shared-control` until the consent choice, Electron, Web, review and WIN-S01–S07 are complete.
 
