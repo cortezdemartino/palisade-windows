@@ -4,7 +4,7 @@
 
 | Track | Windows SHA | Web SHA | Physical status |
 | --- | --- | --- | --- |
-| Current candidate (December 7) | 2a5911229d4cb5fb0aa0b2a2187a8b5d83c55070 | f3b355c (deployed 2026-12-07 00:58Z; `main` is 8c09eaba1ff4a9191a41a07fc621d675bffad4f1, a release-record commit with no app change) | Blocked — Environment |
+| Current candidate (December 7) | b66da866246b502c84cb45ec2538757ef66407e2 (serde_json security update D7-01; CI artifact sha256:e59f86bd…6a38). Earlier the same day: 2a59112 | f3b355c (deployed 2026-12-07 00:58Z; `main` is 8c09eaba1ff4a9191a41a07fc621d675bffad4f1, a release-record commit with no app change) | Blocked — Environment |
 | Previous candidate (December 6) | 5d2daf8b86f643997f8c99768b04ccabd96d37b1 | 8004d999964bf01375bf794098b54ef1cb7f8679 (served as 530f66f) | Superseded, never physically run |
 | A · Phase 05 FILE | 5b36a9ef2929160a4df157c7c71d6994642001d0 | 0558d1678167b734bcc484765dee9c678670caa9 | Not Verified |
 | B · Phase 04 CLIP | d64a0539920e60585febc370bf6760c607315941 | 7e07104338f68f091b4780e8d55bc761bd4a733f | Not Verified |
@@ -751,4 +751,9 @@ This PC is the owner's personal desktop. It is not a disposable Assist endpoint,
 - **Web deployment qualification:** the 8004d99 run (r11) is complete. It was deployed as 530f66f, then superseded by f3b355c (r12, deployed 2026-12-07 00:58Z). Signed-in production smoke is Blocked — Authorization: there is no approved production test account, and none was used.
 - **Web physical families:** WEB-10 (GPU) and WEB-22 (desktop resources) are now Ready for Physical Test on the owner's PC. Both still need an isolated test deployment with a disposable account (#122). No signed-in Web test was run.
 - **New entries:** WEB-22, WIN-TC (#92), WIN-GPUI (#79) and WIN-GATE (#33). The theme, NVDA/JAWS and hardware-video specifics from #121, #27 and #17 were folded into WEB-10, WEB-13 and WEB-14.
-- **Defects:** none reproduced. The preflight script now reports logical display geometry with physical modes, device-node counts, cameras, screen readers, browsers, the native toolchain and drift from `origin/main`. It is still read-only.
+- **Defect D7-01 (security, dependency), fixed:**
+  - *Found:* after the docs-only push 97d16af, the Windows build's native dependency audit failed ([run 47801681818](https://github.com/cortezdemartino/palisade-windows/actions/runs/47801681818)). Both native crates pinned `serde_json =1.0.154`, which is affected by RUSTSEC-2026-0649 (RawValue from a Map skips JSON validation) and RUSTSEC-2026-0650 (stack overflow parsing untrusted input). Both advisories were published on 2026-12-06, after 2a59112 had passed.
+  - *Fixed:* b66da86 pins `=1.0.157` in native/assist and native/update and changes only the lockfile entries.
+  - *Verified:* the full Windows build passed on the fix branch before `main` moved ([run 47804799068](https://github.com/cortezdemartino/palisade-windows/actions/runs/47804799068)): audit, native guardian and update tests, JS tests, installer and packaged controls. Artifact digest sha256:e59f86bd2bc18fed421f2d82973064aeec09e0483f5c06fd2f7442e4ea066a38.
+  - *Impact on qualification:* the current Windows candidate becomes b66da86 or later. Physical case results are unaffected because none exist.
+- **Other defects:** none reproduced. The preflight script now reports logical display geometry with physical modes, device-node counts, cameras, screen readers, browsers, the native toolchain and drift from `origin/main`. It is still read-only.
