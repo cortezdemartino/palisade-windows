@@ -696,7 +696,7 @@ This is not only a test. #79 lists three pieces of engineering work that come fi
 - account-actor continuity in `palisade-matrix/src/worker.rs`;
 - the GPUI surface.
 
-All of it needs a Windows machine with the native MSVC toolchain. The owner's PC has no MSVC Build Tools (installing them needs administrator approval), so neither the GPUI client nor `webrtc-sys` builds there yet. Once the work is implemented, the physical check is: sign in with the same test account on the native client and on Web, start a draft on one, and confirm it continues on the other. Cover conflict heads, tombstones and recovery-key replacement (#79, web `611506d`/`b2d5d1b`).
+All of it needs a Windows machine with the native MSVC toolchain. Since December 7 the owner's PC has VS 2022 Build Tools with the MSVC toolchain, but the GPUI client and `webrtc-sys` have not been built there. Once the work is implemented, the physical check is: sign in with the same test account on the native client and on Web, start a draft on one, and confirm it continues on the other. Cover conflict heads, tombstones and recovery-key replacement (#79, web `611506d`/`b2d5d1b`).
 
 ### WIN-GATE · Windows native Assist endpoint privileged integration
 
@@ -741,13 +741,19 @@ Candidates: Windows 2a59112 and Web f3b355c (deployed). The [preflight](evidence
 - no touchscreen and no camera;
 - Narrator only, with no NVDA or JAWS;
 - Edge and Firefox;
-- no MSVC linker.
+- no MSVC linker at preflight time. The owner later installed VS 2022 Build Tools 17.14; see the Rust result below.
 
 This PC is the owner's personal desktop. It is not a disposable Assist endpoint, so no native input, capture, clipboard, file or Assist actuation was run on it.
 
 - **Physical results this campaign:** WIN-TC steps 1–4 passed (development build; see WIN-TC). All other rows are unchanged. The WIN, CLIP, FILE, CAP and Web physical pass counts remain zero. WIN-Y01–Y04 remain Blocked — Safety.
 - **Windows JavaScript on real Windows:** `node --test tests/*.test.cjs` passed 323/323 at 2a59112 with Node 24.23.0, after `npm ci`.
-- **Windows Rust on real Windows:** Blocked — Environment. A per-user Rust 1.98.1 install with the gnu host could not link its build scripts (no MinGW `dlltool`/linker). Installing the MSVC Build Tools needs administrator approval, which was not available during the unattended run. Windows CI run 47654558544 passed the native guardian and update verification on the same SHA.
+- **Windows Rust on real Windows:** Pass (unit level) at 26a69ac, whose native sources match the b66da86 candidate.
+  - *Earlier, unattended:* blocked. The gnu-host Rust install could not link its build scripts, and installing the MSVC Build Tools needs administrator approval.
+  - *Setup:* the owner approved the install later the same day. VS 2022 Build Tools 17.14 with the VC tools workload, and Rust `1.98.1-x86_64-pc-windows-msvc`.
+  - *Commands:* the `test:update-native` and `test:assist-native` sequences from `package.json` (fmt check, clippy `-D warnings`, and every `cargo test --locked` feature variant). All exited 0.
+  - *Counts:* native/update passed 26 tests in each of 2 variants. native/assist passed 338 in each of 3 variants (lib 257, plus integration suites of 9, 18, 4, 5, 31 and 14).
+  - *Node on PATH:* two update tests start `node` to compare signing formats. They fail with "program not found" when Node 24 is not on PATH. That is a setup requirement, not a defect.
+  - *Not run:* `test:assist-process`, which launches the real guardian process. These unit builds refuse real clipboard, capture and input access under `cfg(test)`, so no user data or physical input was touched.
 - **Web deployment qualification:** the 8004d99 run (r11) is complete. It was deployed as 530f66f, then superseded by f3b355c (r12, deployed 2026-12-07 00:58Z). Signed-in production smoke is Blocked — Authorization: there is no approved production test account, and none was used.
 - **Web physical families:** WEB-10 (GPU) and WEB-22 (desktop resources) are now Ready for Physical Test on the owner's PC. Both still need an isolated test deployment with a disposable account (#122). No signed-in Web test was run.
 - **New entries:** WEB-22, WIN-TC (#92), WIN-GPUI (#79) and WIN-GATE (#33). The theme, NVDA/JAWS and hardware-video specifics from #121, #27 and #17 were folded into WEB-10, WEB-13 and WEB-14.
