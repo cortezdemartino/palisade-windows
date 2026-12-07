@@ -140,7 +140,7 @@ Native Assist screen/window sharing is not supported in this release. Use an app
 
 ## Full Assist availability
 
-The planned interaction lets the host keep using their mouse and keyboard while a helper assists, with local input taking priority. Ordinary local activity should temporarily yield remote input; explicit Stop ends permission. This cooperative behavior is not available in the current release.
+The planned interaction lets the host keep using their mouse and keyboard while a helper assists, with local input taking priority. Ordinary local activity should temporarily yield remote input; explicit Stop ends permission. This cooperative behavior is not available in the current release. A TeamViewer-style [shared control](ASSIST-SHARED-CONTROL.md) mode is designed but not yet built.
 
 Planned direction: an eligible stream viewer can request to assist, or the streamer can ask the group or a selected person for help. The streamer chooses the helper, permissions and duration up to two hours. Ending that stream ends every associated permission. This workflow is not enabled in the current Windows build.
 

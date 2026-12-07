@@ -1,5 +1,7 @@
 # Native cooperative input
 
+> **December 7, 2026:** the owner chose a separate, TeamViewer-style [shared control](ASSIST-SHARED-CONTROL.md) mode. It accepts the same-key early release that this document treats as blocking ([decision](evidence/2026-12-07-shared-control-decision.md)). This document and the frozen v3 `localYield` contract are unchanged.
+
 FINAL-6 requires immediate safe handoff, without the frozen v3 fixed idle delay.
 That requirement remains **Blocked**, separately from the existing simulated v3
 scheduler. The [current engineering decision](evidence/2026-11-15-seamless-control-decision.md)

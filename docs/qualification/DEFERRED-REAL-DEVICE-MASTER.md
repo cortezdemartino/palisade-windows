@@ -698,6 +698,12 @@ This is not only a test. #79 lists three pieces of engineering work that come fi
 
 All of it needs a Windows machine with the native MSVC toolchain. Since December 7 the owner's PC has VS 2022 Build Tools with the MSVC toolchain, but the GPUI client and `webrtc-sys` have not been built there. Once the work is implemented, the physical check is: sign in with the same test account on the native client and on Web, start a draft on one, and confirm it continues on the other. Cover conflict heads, tombstones and recovery-key replacement (#79, web `611506d`/`b2d5d1b`).
 
+### WIN-SC · Shared control (TeamViewer-style), WIN-S01–S07
+
+**Status** Blocked — Implementation. **Decision** [owner decision, December 7](../evidence/2026-12-07-shared-control-decision.md). **Design** [ASSIST-SHARED-CONTROL.md](../ASSIST-SHARED-CONTROL.md). **Related** WIN-Y01–Y04, which stay Blocked — Safety for the separate `localYield` contract, and WIN-GATE.
+
+In this mode the host and the helper both use the host's mouse and keyboard, and host input does not end control. The same-key early release is accepted by the owner. The physical cases are WIN-S01–S07 in the design, on two approved disposable Windows 11 PCs only. Prerequisites: the native, Web and Electron implementation, independent review, and the WIN-GATE approval for named devices.
+
 ### WIN-GATE · Windows native Assist endpoint privileged integration
 
 **Status** Blocked — Authorization. **Issue** [Web #33](https://github.com/cortezdemartino/project-palisade/issues/33), with [Windows #5](https://github.com/cortezdemartino/palisade-windows/issues/5) for the equipment. **Related** WIN-I01–I05, WIN-Y01–Y04, WIN-C01/C02, ASSIST-ENROLL.
@@ -722,7 +728,7 @@ This is a gate, not a test case. Owner architecture approval and the dormant-com
 
 Run the [read-only local preflight](../../scripts/Get-DeviceQualificationPreflight.ps1) first. Attach sanitized outcome records keyed by case and candidate. Record UTC run time, operator/reviewer, SHA values and artifact SHA-256, device class, OS/browser, account class, environment, expected and actual results, status, evidence type and evidence reference. Preserve rejected results alongside retests. Keep account data, clipboard contents, sensitive screen captures, keys, tokens and private identifiers out of artifacts. Use the frozen Web acceptance evidence/readiness evaluator for WIN results and preserve its native evidence requirements.
 
-The register has 145 case/family rows: 129 frozen and phase IDs, 13 Web families (WEB-10 to WEB-22), one enrollment family, and two Windows desktop items (WIN-TC and WIN-GPUI). WIN-GATE is a gate, not a case, and is not counted. Related rows share coverage and retain separate outcomes. This is a row count. An atomic scenario or feature count across overlapping suites has not been established.
+The register has 146 case/family rows: 129 frozen and phase IDs, 13 Web families (WEB-10 to WEB-22), one enrollment family, two Windows desktop items (WIN-TC and WIN-GPUI) and the shared control family WIN-SC (added December 7). WIN-GATE is a gate, not a case, and is not counted. Related rows share coverage and retain separate outcomes. This is a row count. An atomic scenario or feature count across overlapping suites has not been established.
 
 ## December 6 campaign disposition
 
