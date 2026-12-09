@@ -22,7 +22,7 @@
       "gitBlob": "62f29f433dbc20de881108b635a97eee3bde6827"
     },
     "apps/web/src/assist/native/extension.ts": {
-      "gitBlob": "005ac6ce6ca4b7c4fc27bcc32aa6d9d5f7ad03e1"
+      "gitBlob": "cdd81cec9a5a2b8b7a90caa5eef922be09ec555e"
     },
     "apps/web/src/platform/desktopAssistBridge.ts": {
       "gitBlob": "258c87f84aae1c0a8b91fa7ea16f5127e0ee840d"
@@ -116,6 +116,15 @@
         "invalid-message": 17,
         "unsupported-version": 4
       }
+    },
+    "native-ext-v4-shared": {
+      "path": "docs/assist-control/v4-shared/fixtures.json",
+      "sha256": "f4fa42aed13f7cbbb2be7e6c56426df1d418a2f47f4270b3697e3ed09d803f13",
+      "gitBlob": "3f11d3cef67db9881c1f10f63edd9cd840ef8716",
+      "rejections": {
+        "invalid-message": 6,
+        "unsupported-version": 3
+      }
     }
   },
   "families": {
@@ -178,9 +187,9 @@
     },
     "nativeExtension": {
       "protocol": "palisade.assist.native.ext",
-      "versions": [1, 2, 3],
+      "versions": [1, 2, 3, 4],
       "doc": "docs/50-ASSIST-NATIVE-RESOURCES.md, docs/51-ASSIST-FEATURE-COMPLETION.md §3",
-      "negotiation": "ext.hello is always a version 1 envelope offering [3, 2, 1]; the endpoint answers one offered version (never higher than offered); every later request and event uses it; no answer or an unknown version means the extension is unavailable (never assumed). Version 3 = version 2 operations + feature localYield + event input.yield.",
+      "negotiation": "ext.hello is always a version 1 envelope offering [4, 3, 2, 1]; the endpoint answers one offered version (never higher than offered); every later request and event uses it; no answer or an unknown version means the extension is unavailable (never assumed). Version 3 = version 2 operations + feature localYield + event input.yield. Version 4 = version 3 + feature sharedControl (localYield always false; sharedControl false = terminal mode); no new operation or event.",
       "operations": {
         "1": [
           "ext.hello",
@@ -209,12 +218,24 @@
           "resource.drop-surface",
           "resource.resume",
           "resource.sync"
+        ],
+        "4": [
+          "ext.hello",
+          "resource.send-text",
+          "resource.offer-file",
+          "resource.cancel",
+          "resource.send-image",
+          "resource.offer-files",
+          "resource.drop-surface",
+          "resource.resume",
+          "resource.sync"
         ]
       },
       "events": {
         "1": ["resource.status", "cleanup"],
         "2": ["resource.status", "cleanup", "sync.status"],
-        "3": ["resource.status", "cleanup", "sync.status", "input.yield"]
+        "3": ["resource.status", "cleanup", "sync.status", "input.yield"],
+        "4": ["resource.status", "cleanup", "sync.status", "input.yield"]
       },
       "safetyOperations": ["resource.cancel"],
       "featuresV2": [
@@ -240,6 +261,19 @@
         "multiFile",
         "localYield"
       ],
+      "featuresV4": [
+        "cleanupEvents",
+        "clipboardImage",
+        "clipboardSync",
+        "clipboardText",
+        "dropSurface",
+        "fileResume",
+        "files",
+        "input2",
+        "multiFile",
+        "localYield",
+        "sharedControl"
+      ],
       "errors": [
         "unsupported-version",
         "invalid-message",
@@ -255,7 +289,12 @@
         "stopped",
         "internal"
       ],
-      "fixtures": ["native-ext-v1", "native-ext-v2", "control-v2-yield"]
+      "fixtures": [
+        "native-ext-v1",
+        "native-ext-v2",
+        "control-v2-yield",
+        "native-ext-v4-shared"
+      ]
     },
     "control": {
       "protocol": "palisade.assist.control",
@@ -2114,6 +2153,319 @@
       "result": "not-executed",
       "evidenceRef": "none on the web side (native-only case)",
       "blocker": "No run on a disposable Windows device yet (palisade-windows#5); test issuer key (#47)."
+    },
+    {
+      "id": "WIN-S01",
+      "area": "input",
+      "title": "Shared control: host and helper alternate typing and clicking; the session survives",
+      "capabilities": ["control_mouse", "control_keyboard"],
+      "fixtures": ["native-ext-v4-shared"],
+      "prerequisites": [
+        "Disposable Windows 11 x64 device or VM with no personal data (palisade-windows#5).",
+        "The Windows build under test and the web candidate commit, both recorded.",
+        "A test admin service with PALISADE_ASSIST, PALISADE_ASSIST_CONTROL and PALISADE_ASSIST_STREAMS enabled and a TEST issuer key pinned by the build (never the production key, #47).",
+        "A helper browser (Chromium) on a second machine or VM signed in to a separate test account.",
+        "Physical keyboard and mouse attached to the Windows device; the US and German layouts installed.",
+        "A palisade-windows build with native-shared-control, the host consent choice and the Electron v4 bridge; the host chose shared control."
+      ],
+      "steps": [
+        "Negotiate extension v4 (sharedControl true) and declare it at enrollment; the helper takes control.",
+        "The host and the helper take turns typing in the same document and clicking in the same window for 2 minutes."
+      ],
+      "pass": [
+        "Host input never ends the helper’s control: no lifecycle suspension, no revocation, no new consent.",
+        "Helper moves and presses made while the host is active are dropped without an error to the helper (host-priority); later input flows."
+      ],
+      "reject": [
+        "A dropped helper press is not resent by the helper (no duplicate characters or clicks)."
+      ],
+      "web": "browser-mock-endpoint",
+      "native": "not-executed",
+      "evidence": [
+        "Device, Windows build, endpoint commit and web commit.",
+        "Result per pass and reject item: observed / not observed.",
+        "A log excerpt or screenshot for each item, with no secrets, keystroke contents or personal data."
+      ],
+      "failWhen": [
+        "Any pass item is not observed.",
+        "Any reject item is not refused as stated.",
+        "The case is run with a mock endpoint or simulated local input instead of the real endpoint and physical devices (record it Blocked instead)."
+      ],
+      "status": {
+        "unitFixtures": "passed",
+        "browserRealServices": "not-applicable",
+        "browserMockEndpoint": "passed",
+        "windowsHardware": "blocked"
+      },
+      "versions": ["palisade.assist.native.ext v4 (sharedControl)"],
+      "result": "not-executed",
+      "evidenceRef": "docs/evidence/m4g-web-9-contract-freeze.md",
+      "blocker": "Shared control (extension v4) exists only on palisade-windows branch shared-control-native (22ac0a5) behind the off-by-default native-shared-control feature; the host consent choice, the Electron v4 bridge and the host indicator are not done, and nothing is reviewed."
+    },
+    {
+      "id": "WIN-S02",
+      "area": "input",
+      "title": "Shared control: the helper drags a window while the host moves the mouse",
+      "capabilities": ["control_mouse"],
+      "fixtures": ["native-ext-v4-shared"],
+      "steps": [
+        "The helper starts dragging a window (left held, moving); the host moves their own mouse mid-drag; the helper releases."
+      ],
+      "pass": [
+        "Host movement wins while the host is active; the helper’s button-up is always delivered; no button stays held."
+      ],
+      "reject": [
+        "A helper release is never dropped (host-priority applies to moves and presses only)."
+      ],
+      "web": "unit",
+      "native": "not-executed",
+      "prerequisites": [
+        "Disposable Windows 11 x64 device or VM with no personal data (palisade-windows#5).",
+        "The Windows build under test and the web candidate commit, both recorded.",
+        "A test admin service with PALISADE_ASSIST, PALISADE_ASSIST_CONTROL and PALISADE_ASSIST_STREAMS enabled and a TEST issuer key pinned by the build (never the production key, #47).",
+        "A helper browser (Chromium) on a second machine or VM signed in to a separate test account.",
+        "Physical keyboard and mouse attached to the Windows device; the US and German layouts installed."
+      ],
+      "evidence": [
+        "Device, Windows build, endpoint commit and web commit.",
+        "Result per pass and reject item: observed / not observed.",
+        "A log excerpt or screenshot for each item, with no secrets, keystroke contents or personal data."
+      ],
+      "failWhen": [
+        "Any pass item is not observed.",
+        "Any reject item is not refused as stated.",
+        "The case is run with a mock endpoint or simulated local input instead of the real endpoint and physical devices (record it Blocked instead)."
+      ],
+      "status": {
+        "unitFixtures": "passed",
+        "browserRealServices": "not-applicable",
+        "browserMockEndpoint": "not-applicable",
+        "windowsHardware": "blocked"
+      },
+      "versions": ["palisade.assist.native.ext v4 (sharedControl)"],
+      "result": "not-executed",
+      "evidenceRef": "docs/evidence/m4g-web-9-contract-freeze.md",
+      "blocker": "Shared control (extension v4) exists only on palisade-windows branch shared-control-native (22ac0a5) behind the off-by-default native-shared-control feature; the host consent choice, the Electron v4 bridge and the host indicator are not done, and nothing is reviewed."
+    },
+    {
+      "id": "WIN-S03",
+      "area": "input",
+      "title": "Shared control: the same key held on both ends",
+      "capabilities": ["control_keyboard"],
+      "fixtures": ["native-ext-v4-shared"],
+      "steps": [
+        "The host and the helper both hold Shift; one of them releases it; then the other releases it."
+      ],
+      "pass": [
+        "The documented early release happens (one release can end both; owner decision 2026-12-07); afterwards no key stays held."
+      ],
+      "reject": ["A key that stays down after both people released it."],
+      "web": "not-applicable",
+      "native": "not-executed",
+      "prerequisites": [
+        "Disposable Windows 11 x64 device or VM with no personal data (palisade-windows#5).",
+        "The Windows build under test and the web candidate commit, both recorded.",
+        "A test admin service with PALISADE_ASSIST, PALISADE_ASSIST_CONTROL and PALISADE_ASSIST_STREAMS enabled and a TEST issuer key pinned by the build (never the production key, #47).",
+        "A helper browser (Chromium) on a second machine or VM signed in to a separate test account.",
+        "Physical keyboard and mouse attached to the Windows device; the US and German layouts installed."
+      ],
+      "evidence": [
+        "Device, Windows build, endpoint commit and web commit.",
+        "Result per pass and reject item: observed / not observed.",
+        "A log excerpt or screenshot for each item, with no secrets, keystroke contents or personal data."
+      ],
+      "failWhen": [
+        "Any pass item is not observed.",
+        "Any reject item is not refused as stated.",
+        "The case is run with a mock endpoint or simulated local input instead of the real endpoint and physical devices (record it Blocked instead)."
+      ],
+      "status": {
+        "unitFixtures": "not-applicable",
+        "browserRealServices": "not-applicable",
+        "browserMockEndpoint": "not-applicable",
+        "windowsHardware": "blocked"
+      },
+      "versions": ["palisade.assist.native.ext v4 (sharedControl)"],
+      "result": "not-executed",
+      "evidenceRef": "none on the web side (native-only case)",
+      "blocker": "Shared control (extension v4) exists only on palisade-windows branch shared-control-native (22ac0a5) behind the off-by-default native-shared-control feature; the host consent choice, the Electron v4 bridge and the host indicator are not done, and nothing is reviewed."
+    },
+    {
+      "id": "WIN-S04",
+      "area": "lifecycle",
+      "title": "Shared control: Stop under both people’s input releases everything",
+      "capabilities": ["control_mouse", "control_keyboard"],
+      "fixtures": ["native-ext-v4-shared"],
+      "steps": [
+        "While both people type and the helper holds a key and a button: press Stop remote control now; separately, the Stop hotkey; separately, revoke on the service."
+      ],
+      "pass": [
+        "Each ends input authority exactly as in terminal mode; every helper-held key and button is released; a new session needs ask again, approval and fresh consent."
+      ],
+      "reject": ["Input after Stop or revocation: revoked."],
+      "web": "unit",
+      "native": "not-executed",
+      "prerequisites": [
+        "Disposable Windows 11 x64 device or VM with no personal data (palisade-windows#5).",
+        "The Windows build under test and the web candidate commit, both recorded.",
+        "A test admin service with PALISADE_ASSIST, PALISADE_ASSIST_CONTROL and PALISADE_ASSIST_STREAMS enabled and a TEST issuer key pinned by the build (never the production key, #47).",
+        "A helper browser (Chromium) on a second machine or VM signed in to a separate test account.",
+        "Task Manager or Process Explorer to observe Palisade processes and descendants."
+      ],
+      "evidence": [
+        "Device, Windows build, endpoint commit and web commit.",
+        "Result per pass and reject item: observed / not observed.",
+        "A log excerpt or screenshot for each item, with no secrets, keystroke contents or personal data."
+      ],
+      "failWhen": [
+        "Any pass item is not observed.",
+        "Any reject item is not refused as stated.",
+        "The case is run with a mock endpoint or simulated local input instead of the real endpoint and physical devices (record it Blocked instead)."
+      ],
+      "status": {
+        "unitFixtures": "passed",
+        "browserRealServices": "not-applicable",
+        "browserMockEndpoint": "not-applicable",
+        "windowsHardware": "blocked"
+      },
+      "versions": ["palisade.assist.native.ext v4 (sharedControl)"],
+      "result": "not-executed",
+      "evidenceRef": "docs/evidence/m4g-web-9-contract-freeze.md",
+      "blocker": "Shared control (extension v4) exists only on palisade-windows branch shared-control-native (22ac0a5) behind the off-by-default native-shared-control feature; the host consent choice, the Electron v4 bridge and the host indicator are not done, and nothing is reviewed."
+    },
+    {
+      "id": "WIN-S05",
+      "area": "lifecycle",
+      "title": "Shared control: lock screen and UAC end input",
+      "capabilities": ["control_mouse", "control_keyboard"],
+      "fixtures": ["native-ext-v4-shared"],
+      "steps": [
+        "During shared control: lock the computer; separately, open a UAC prompt."
+      ],
+      "pass": [
+        "Input ends (lifecycle suspended, lock or desktop-change); the helper sees control end; the host’s own use of the lock screen and UAC works."
+      ],
+      "reject": ["Helper input reaching the secure desktop."],
+      "web": "unit",
+      "native": "not-executed",
+      "prerequisites": [
+        "Disposable Windows 11 x64 device or VM with no personal data (palisade-windows#5).",
+        "The Windows build under test and the web candidate commit, both recorded.",
+        "A test admin service with PALISADE_ASSIST, PALISADE_ASSIST_CONTROL and PALISADE_ASSIST_STREAMS enabled and a TEST issuer key pinned by the build (never the production key, #47).",
+        "A helper browser (Chromium) on a second machine or VM signed in to a separate test account.",
+        "Task Manager or Process Explorer to observe Palisade processes and descendants."
+      ],
+      "evidence": [
+        "Device, Windows build, endpoint commit and web commit.",
+        "Result per pass and reject item: observed / not observed.",
+        "A log excerpt or screenshot for each item, with no secrets, keystroke contents or personal data."
+      ],
+      "failWhen": [
+        "Any pass item is not observed.",
+        "Any reject item is not refused as stated.",
+        "The case is run with a mock endpoint or simulated local input instead of the real endpoint and physical devices (record it Blocked instead)."
+      ],
+      "status": {
+        "unitFixtures": "passed",
+        "browserRealServices": "not-applicable",
+        "browserMockEndpoint": "not-applicable",
+        "windowsHardware": "blocked"
+      },
+      "versions": ["palisade.assist.native.ext v4 (sharedControl)"],
+      "result": "not-executed",
+      "evidenceRef": "docs/evidence/m4g-web-9-contract-freeze.md",
+      "blocker": "Shared control (extension v4) exists only on palisade-windows branch shared-control-native (22ac0a5) behind the off-by-default native-shared-control feature; the host consent choice, the Electron v4 bridge and the host indicator are not done, and nothing is reviewed."
+    },
+    {
+      "id": "WIN-S06",
+      "area": "transport",
+      "title": "Shared control: peer and network loss mid-drag releases the helper’s button",
+      "capabilities": ["control_mouse"],
+      "fixtures": ["native-ext-v4-shared"],
+      "steps": [
+        "The helper holds the left button mid-drag; cut the helper’s network; separately, close the helper’s tab."
+      ],
+      "pass": [
+        "The endpoint releases the helper’s button on peer loss; the helper’s page sends release-all on blur, page hide and leaving full screen."
+      ],
+      "reject": ["A button held after the peer is gone."],
+      "web": "unit",
+      "native": "not-executed",
+      "prerequisites": [
+        "Disposable Windows 11 x64 device or VM with no personal data (palisade-windows#5).",
+        "The Windows build under test and the web candidate commit, both recorded.",
+        "A test admin service with PALISADE_ASSIST, PALISADE_ASSIST_CONTROL and PALISADE_ASSIST_STREAMS enabled and a TEST issuer key pinned by the build (never the production key, #47).",
+        "A helper browser (Chromium) on a second machine or VM signed in to a separate test account.",
+        "Network tools to block direct UDP between the two machines; the TURN relay from #48 when available."
+      ],
+      "evidence": [
+        "Device, Windows build, endpoint commit and web commit.",
+        "Result per pass and reject item: observed / not observed.",
+        "A log excerpt or screenshot for each item, with no secrets, keystroke contents or personal data."
+      ],
+      "failWhen": [
+        "Any pass item is not observed.",
+        "Any reject item is not refused as stated.",
+        "The case is run with a mock endpoint or simulated local input instead of the real endpoint and physical devices (record it Blocked instead)."
+      ],
+      "status": {
+        "unitFixtures": "passed",
+        "browserRealServices": "not-applicable",
+        "browserMockEndpoint": "not-applicable",
+        "windowsHardware": "blocked"
+      },
+      "versions": ["palisade.assist.native.ext v4 (sharedControl)"],
+      "result": "not-executed",
+      "evidenceRef": "docs/evidence/m4g-web-9-contract-freeze.md",
+      "blocker": "Shared control (extension v4) exists only on palisade-windows branch shared-control-native (22ac0a5) behind the off-by-default native-shared-control feature; the host consent choice, the Electron v4 bridge and the host indicator are not done, and nothing is reviewed."
+    },
+    {
+      "id": "WIN-S07",
+      "area": "protocol",
+      "title": "Shared control negotiation and a version 3 web peer",
+      "capabilities": ["control_mouse"],
+      "fixtures": ["native-ext-v4-shared", "control-v2-yield"],
+      "steps": [
+        "A web page offering [4, 3, 2, 1] against a shared-control endpoint; then a page offering only [3, 2, 1] against the same endpoint; then the host uses their own mouse."
+      ],
+      "pass": [
+        "Version 4 only when offered, with localYield false; the [3, 2, 1] page negotiates 3 and keeps terminal behaviour (host input ends its control)."
+      ],
+      "reject": [
+        "A version 4 answer to a [3, 2, 1] offer: invalid-message. A v: 4 message after a v3 negotiation: unsupported-version."
+      ],
+      "web": "browser-mock-endpoint",
+      "native": "not-executed",
+      "prerequisites": [
+        "Disposable Windows 11 x64 device or VM with no personal data (palisade-windows#5).",
+        "The Windows build under test and the web candidate commit, both recorded.",
+        "A test admin service with PALISADE_ASSIST, PALISADE_ASSIST_CONTROL and PALISADE_ASSIST_STREAMS enabled and a TEST issuer key pinned by the build (never the production key, #47).",
+        "A helper browser (Chromium) on a second machine or VM signed in to a separate test account.",
+        "The pinned fixtures and sources copied at the hashes in manifest.fixtures and manifest.sources."
+      ],
+      "evidence": [
+        "Device, Windows build, endpoint commit and web commit.",
+        "Result per pass and reject item: observed / not observed.",
+        "A log excerpt or screenshot for each item, with no secrets, keystroke contents or personal data."
+      ],
+      "failWhen": [
+        "Any pass item is not observed.",
+        "Any reject item is not refused as stated.",
+        "The case is run with a mock endpoint or simulated local input instead of the real endpoint and physical devices (record it Blocked instead)."
+      ],
+      "status": {
+        "unitFixtures": "passed",
+        "browserRealServices": "not-applicable",
+        "browserMockEndpoint": "passed",
+        "windowsHardware": "blocked"
+      },
+      "versions": [
+        "palisade.assist.native.ext v4 (sharedControl)",
+        "palisade.assist.control v2 + localYield; palisade.assist.native.ext v3"
+      ],
+      "result": "not-executed",
+      "evidenceRef": "docs/evidence/m4g-web-9-contract-freeze.md",
+      "blocker": "Shared control (extension v4) exists only on palisade-windows branch shared-control-native (22ac0a5) behind the off-by-default native-shared-control feature; the host consent choice, the Electron v4 bridge and the host indicator are not done, and nothing is reviewed."
     },
     {
       "id": "WIN-T01",

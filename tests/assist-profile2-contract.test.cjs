@@ -25,7 +25,7 @@ function check(fn, expected) {
   catch(e) { if (e.code === expected) return; throw e; }
 }
 test("pin exact web commit, Git blobs and fixture SHA256", () => {
-  assert.equal(provenance.commit,"01ae58565dd29dce692bace6d09834c5efdbff69");
+  assert.equal(provenance.commit,"cbdaf7ec74fb067b0018fc1505a850429b0fb286");
   const verified = new Set();
   for(const file of provenance.files) {
     const bytes = Buffer.from(fs.readFileSync(path.join(__dirname,"..",file.local),"utf8").replace(/\r\n/g,"\n"));
@@ -69,6 +69,7 @@ test("interop manifest agrees with every pinned fixture and preserves the accept
     "control-v2-release": "assist-control-v2-release.json", "native-v1": "assist-native-v1.json",
     "control-v2-yield": "assist-control-v2-yield.json",
     "native-ext-v1": "assist-native-ext-v1.json", "native-ext-v2": "assist-native-ext-v2.json",
+    "native-ext-v4-shared": "assist-native-ext-v4-shared.json",
   };
   assert.deepEqual(Object.keys(manifest.fixtures).sort(), Object.keys(files).sort());
   for (const [family, local] of Object.entries(files)) {
@@ -80,9 +81,10 @@ test("interop manifest agrees with every pinned fixture and preserves the accept
     provenance.files.find(f => f.source === "apps/web/src/assist/control/protocol.ts").gitBlob);
   assert.equal(manifest.manifestVersion, 3);
   assert.equal(manifest.frozen.doc, "docs/53-ASSIST-CONTRACT-FREEZE.md");
-  assert.equal(manifest.acceptance.length, 30);
-  assert.equal(new Set(manifest.acceptance.map(item => item.id)).size, 30);
-  for (const id of ["WIN-Y01", "WIN-Y02", "WIN-Y03", "WIN-Y04", "WIN-L06", "WIN-L07", "WIN-U01"])
+  assert.equal(manifest.acceptance.length, 37);
+  assert.equal(new Set(manifest.acceptance.map(item => item.id)).size, 37);
+  for (const id of ["WIN-Y01", "WIN-Y02", "WIN-Y03", "WIN-Y04", "WIN-L06", "WIN-L07", "WIN-U01",
+    "WIN-S01", "WIN-S02", "WIN-S03", "WIN-S04", "WIN-S05", "WIN-S06", "WIN-S07"])
     assert.ok(manifest.acceptance.some(item => item.id === id), id);
 });
 test("web profile 2 accepts exact valid and refuses invalid kinds",async()=>{

@@ -5,6 +5,7 @@ const EXT_PROTOCOL = 'palisade.assist.native.ext';
 const EXT_VERSION = 1;
 const EXT_VERSION_2 = 2;
 const EXT_VERSION_3 = 3;
+const EXT_VERSION_4 = 4;
 const EXT_ERRORS = [
     'unsupported-version',
     'invalid-message',
@@ -125,6 +126,10 @@ const EXT_V3_FEATURES = [
     ...EXT_V2_FEATURES,
     'localYield'
 ];
+const EXT_V4_FEATURES = [
+    ...EXT_V3_FEATURES,
+    'sharedControl'
+];
 const transferList = (v)=>Array.isArray(v) && v.length >= 1 && v.length <= 32 && v.every(id) && new Set(v).size === v.length;
 const RESULTS_V2 = {
     'resource.send-text': {
@@ -160,6 +165,8 @@ function helloResult(r, max) {
         ...EXT_V2_FEATURES
     ] : r.version === EXT_VERSION_3 ? [
         ...EXT_V3_FEATURES
+    ] : r.version === EXT_VERSION_4 ? [
+        ...EXT_V4_FEATURES
     ] : undefined;
     return keys !== undefined && exact(r.features, keys) && Object.values(r.features).every((x)=>typeof x === 'boolean');
 }
@@ -328,7 +335,7 @@ function parseExtEvent(raw, version = EXT_VERSION) {
     const m = json(raw);
     if (!plain(m)) throw new ExtBridgeError('invalid-message');
     envelope(m, version, false);
-    const events = version === 3 ? EVENTS_V3 : version === 2 ? EVENTS_V2 : EVENTS;
+    const events = version >= 3 ? EVENTS_V3 : version === 2 ? EVENTS_V2 : EVENTS;
     if (typeof m.event !== 'string' || !Object.hasOwn(events, m.event)) {
         throw new ExtBridgeError('invalid-message');
     }
@@ -360,4 +367,4 @@ function protocolOf(raw) {
     }
 }
 
-module.exports = Object.freeze({EXT_PROTOCOL,EXT_VERSION,EXT_VERSION_2,EXT_VERSION_3,EXT_ERRORS,ExtBridgeError,EXT_SAFETY_OPS,isExtSafety,EXT_V2_FEATURES,EXT_V3_FEATURES,RESOURCE_STATES,EXT_YIELD_REASONS,parseExtRequest,parseExtResponse,parseExtEvent,protocolOf});
+module.exports = Object.freeze({EXT_PROTOCOL,EXT_VERSION,EXT_VERSION_2,EXT_VERSION_3,EXT_VERSION_4,EXT_ERRORS,ExtBridgeError,EXT_SAFETY_OPS,isExtSafety,EXT_V2_FEATURES,EXT_V3_FEATURES,EXT_V4_FEATURES,RESOURCE_STATES,EXT_YIELD_REASONS,parseExtRequest,parseExtResponse,parseExtEvent,protocolOf});

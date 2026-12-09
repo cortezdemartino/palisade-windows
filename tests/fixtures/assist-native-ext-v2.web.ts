@@ -1,8 +1,9 @@
 import { NATIVE_LIMITS } from './protocol';
 
 /**
- * Native Assist bridge extension, `palisade.assist.native.ext` version 1
- * (docs/50-ASSIST-NATIVE-RESOURCES.md).
+ * Native Assist bridge extension, `palisade.assist.native.ext` versions 1–4
+ * (docs/50-ASSIST-NATIVE-RESOURCES.md; v2 and v3 docs/51; v4 palisade-windows
+ * docs/ASSIST-SHARED-CONTROL.md).
  *
  * Negotiated separately over the same two-member surface as `palisade.assist.native` v1 (docs/49),
  * whose messages, validator and fixtures stay unchanged. It adds the publisher endpoint's native
@@ -27,7 +28,17 @@ export const EXT_VERSION_2 = 2;
  * (`versions: [3, 2, 1]`, version 1 envelope); after that every request and event uses `v: 3`.
  */
 export const EXT_VERSION_3 = 3;
-export type ExtVersion = 1 | 2 | 3;
+/**
+ * Version 4 (shared control, palisade-windows docs/ASSIST-SHARED-CONTROL.md): exactly version 3
+ * plus the feature `sharedControl`. Requests, results, errors and events are version 3's.
+ * Negotiated with the same `ext.hello` (`versions: [4, 3, 2, 1]`, version 1 envelope); after that
+ * every message uses `v: 4`. `sharedControl: true` means the host's own input no longer ends the
+ * helper's control (a helper move or press is dropped natively while the host is active, never
+ * reported as an error); `false` means terminal mode, exactly as before. In a v4 answer
+ * `localYield` is always `false`. Descriptive only: authority stays the signed input grant.
+ */
+export const EXT_VERSION_4 = 4;
+export type ExtVersion = 1 | 2 | 3 | 4;
 
 export const EXT_ERRORS = [
   'unsupported-version',
@@ -166,6 +177,10 @@ export type ExtV2Features = Record<(typeof EXT_V2_FEATURES)[number], boolean>;
 export const EXT_V3_FEATURES = [...EXT_V2_FEATURES, 'localYield'] as const;
 export type ExtV3Features = Record<(typeof EXT_V3_FEATURES)[number], boolean>;
 
+/** Version 4 features: version 3's plus `sharedControl` (descriptive only). */
+export const EXT_V4_FEATURES = [...EXT_V3_FEATURES, 'sharedControl'] as const;
+export type ExtV4Features = Record<(typeof EXT_V4_FEATURES)[number], boolean>;
+
 const transferList = (v: unknown) =>
   Array.isArray(v) &&
   v.length >= 1 &&
@@ -186,7 +201,8 @@ const RESULTS_V2: Record<keyof typeof REQUESTS_V2, Record<string, (v: unknown) =
 
 /**
  * The `ext.hello` result: a version up to the highest one offered (`max`), with that version's
- * feature set. A client that offered [2, 1] never accepts version 3.
+ * feature set. A client that offered [2, 1] never accepts version 3, and one that offered
+ * [3, 2, 1] never accepts version 4.
  */
 function helloResult(r: Rec, max: ExtVersion): boolean {
   if (!exact(r, ['version', 'features']) || !plain(r.features)) return false;
@@ -198,7 +214,9 @@ function helloResult(r: Rec, max: ExtVersion): boolean {
         ? [...EXT_V2_FEATURES]
         : r.version === EXT_VERSION_3
           ? [...EXT_V3_FEATURES]
-          : undefined;
+          : r.version === EXT_VERSION_4
+            ? [...EXT_V4_FEATURES]
+            : undefined;
   return (
     keys !== undefined &&
     exact(r.features, keys) &&
@@ -420,7 +438,8 @@ export function parseExtEvent(raw: unknown, version: ExtVersion = EXT_VERSION): 
   const m = json(raw);
   if (!plain(m)) throw new ExtBridgeError('invalid-message');
   envelope(m, version, false);
-  const events = (version === 3 ? EVENTS_V3 : version === 2 ? EVENTS_V2 : EVENTS) as Record<
+  // Version 4 adds no event: it uses version 3's.
+  const events = (version >= 3 ? EVENTS_V3 : version === 2 ? EVENTS_V2 : EVENTS) as Record<
     string,
     Record<string, (v: unknown) => boolean>
   >;
