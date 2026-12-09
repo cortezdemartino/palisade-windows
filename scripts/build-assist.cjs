@@ -8,12 +8,17 @@ const root = path.join(__dirname, '..');
 
 const { nativeNotices } = require('./native-notices.cjs');
 
-const SENSITIVE_FEATURES = Object.freeze(['native-input', 'native-resources', 'native-clipboard-extended', 'native-file-transfer']);
+const SENSITIVE_FEATURES = Object.freeze(['native-input', 'native-resources', 'native-clipboard-extended', 'native-file-transfer', 'native-shared-control']);
+// Production Assist (owner instruction, 2026-12-08): the signed release compiles native
+// input and shared control, and pins the production issuer (project-palisade #47).
+const PRODUCTION_FEATURES = Object.freeze(['native-input', 'native-shared-control', 'production-assist']);
+const RELEASE_ISSUER_FINGERPRINT = '643a508cea7f1469218636fba09ee160ac1ab5f66710729f4d73823ddaf83e9e';
 function qualificationFeatures(value = '') {
   if (typeof value !== 'string') throw Error('Invalid qualification feature selection');
   const features = value === '' ? [] : value.split(',');
-  if (features.length > 4 || new Set(features).size !== features.length ||
+  if (features.length > 5 || new Set(features).size !== features.length ||
       ((features.includes('native-clipboard-extended') || features.includes('native-file-transfer')) && !features.includes('native-resources')) ||
+      (features.includes('native-shared-control') && !features.includes('native-input')) ||
       features.some(value => !SENSITIVE_FEATURES.includes(value))) throw Error('Invalid qualification feature selection');
   return Object.freeze([...features].sort());
 }
@@ -21,8 +26,9 @@ function verifyBuildPolicy(policy, qualification, features = []) {
   if (!Array.isArray(features) || features.some(value => typeof value !== 'string')) throw Error('Invalid qualification feature selection');
   features = qualificationFeatures(features.join(','));
   if (!qualification && features.length) throw Error('Sensitive helpers require an isolated qualification build');
+  const production = !qualification;
   const fields = ['protocol', 'version', 'origin', 'namespace', 'issuerFingerprint', 'nativeInput', 'localYield',
-    'compiledNativeInput', 'compiledNativeResources'];
+    'compiledNativeInput', 'compiledNativeResources', 'compiledSharedControl', 'productionAssist', 'releaseIssuer'];
   const extended = features.includes('native-clipboard-extended');
   if (extended) fields.push('compiledClipboardExtended');
   const files = features.includes('native-file-transfer');
@@ -34,7 +40,10 @@ function verifyBuildPolicy(policy, qualification, features = []) {
       policy.nativeInput !== false || policy.localYield !== false ||
       (extended && policy.compiledClipboardExtended !== true) ||
       (files && policy.compiledFileTransfer !== true) ||
-      policy.compiledNativeInput !== features.includes('native-input') ||
+      policy.compiledNativeInput !== (production || features.includes('native-input')) ||
+      policy.compiledSharedControl !== (production || features.includes('native-shared-control')) ||
+      policy.productionAssist !== production ||
+      policy.releaseIssuer !== (production ? RELEASE_ISSUER_FINGERPRINT : null) ||
       policy.compiledNativeResources !== features.includes('native-resources')) throw Error('Assist compiled policy mismatch');
   return Object.freeze({ ...policy });
 }
@@ -56,8 +65,9 @@ async function buildAssist(options = {}) {
   for (const name of ['PALISADE_ASSIST_BUILD_ORIGIN', 'PALISADE_ASSIST_BUILD_ISSUER', 'PALISADE_ASSIST_BUILD_NAMESPACE']) delete env[name];
   if (qualification) Object.assign(env, { PALISADE_ASSIST_BUILD_ORIGIN: qualification.origin,
     PALISADE_ASSIST_BUILD_ISSUER: qualification.issuerFingerprint, PALISADE_ASSIST_BUILD_NAMESPACE: qualification.namespace });
+  const cargoFeatures = qualified ? features : PRODUCTION_FEATURES;
   const result = spawnSync(cargo, ['build', '--release', '--locked', '--manifest-path', 'native/assist/Cargo.toml',
-    ...(features.length ? ['--features', features.join(',')] : [])],
+    ...(cargoFeatures.length ? ['--features', cargoFeatures.join(',')] : [])],
     { cwd: root, env, windowsHide: true, stdio: 'inherit', shell: false });
   if (result.error || result.status !== 0) throw new Error('Assist helper compilation failed');
   const output = path.join(root, 'native/assist/target/release/palisade-assist-guardian.exe');
@@ -76,5 +86,5 @@ async function buildAssist(options = {}) {
   await fs.writeFile(manifestFile, JSON.stringify(manifest, null, 2) + '\n');
   await verifyGuardian(path.join(root, '.assist', FILENAME), manifestFile);
 }
-module.exports = { buildAssist, qualificationFeatures, verifyBuildPolicy };
+module.exports = { buildAssist, qualificationFeatures, verifyBuildPolicy, PRODUCTION_FEATURES, RELEASE_ISSUER_FINGERPRINT };
 if (require.main === module) buildAssist().catch(error => { console.error(error.message); process.exitCode = 1; });

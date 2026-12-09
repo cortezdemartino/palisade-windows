@@ -13,9 +13,13 @@ use std::{
     },
 };
 use windows_sys::Win32::Storage::FileSystem::*;
-// A real dedicated Assist issuer pin must be reviewed and committed into a
-// signed release. Never obtain this value from page IPC or a runtime response.
-const RELEASE_ISSUER_FINGERPRINT: Option<&str> = None;
+// The production issuer pin is committed into the signed release (production-assist
+// builds only). Never obtain this value from page IPC or a runtime response.
+const RELEASE_ISSUER_FINGERPRINT: Option<&str> = if cfg!(feature = "production-assist") {
+    Some(crate::qualification::RELEASE_ISSUER_FINGERPRINT)
+} else {
+    None
+};
 const RECORD: &str = "issuer-qualified-v1.dpapi";
 pub struct TrustedIssuer {
     candidate: Candidate,

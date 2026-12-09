@@ -372,17 +372,13 @@ pub struct Endpoint {
 }
 impl Endpoint {
     fn qualified_input(&self) -> bool {
-        !self.probe
-            && cfg!(feature = "native-input")
-            && crate::qualification::namespace().ok().flatten().is_some()
+        !self.probe && cfg!(feature = "native-input") && crate::qualification::native_enabled()
     }
     fn qualified_clipboard_text(&self) -> bool {
-        !self.probe
-            && cfg!(feature = "native-resources")
-            && crate::qualification::namespace().ok().flatten().is_some()
+        !self.probe && cfg!(feature = "native-resources") && crate::qualification::native_enabled()
     }
-    /// TeamViewer-style shared control: only in a qualified input build with the
-    /// `native-shared-control` feature, after the peer negotiated extension v4.
+    /// TeamViewer-style shared control: only in an input build (qualification or
+    /// production Assist) with `native-shared-control`, after the peer negotiated v4.
     fn shared_control(&self) -> bool {
         cfg!(feature = "native-shared-control")
             && self.qualified_input()
@@ -446,7 +442,7 @@ impl Endpoint {
             return self.capture.is_some();
         }
         self.capture_configured = true;
-        if enabled && !self.probe && crate::qualification::namespace().ok().flatten().is_some() {
+        if enabled && !self.probe && crate::qualification::native_enabled() {
             self.capture = self
                 .custody
                 .as_ref()
@@ -984,7 +980,7 @@ impl Endpoint {
             self.live()?;
             if self.probe
                 || !cfg!(feature = "native-resources")
-                || crate::qualification::namespace().ok().flatten().is_none()
+                || !crate::qualification::native_enabled()
             {
                 return Err(Error::TransportMismatch);
             }
@@ -1081,7 +1077,7 @@ impl Endpoint {
         let result = (|| {
             self.live()?;
             if self.probe
-                || crate::qualification::namespace().ok().flatten().is_none()
+                || !crate::qualification::native_enabled()
                 || !cfg!(any(feature = "native-input", feature = "native-resources"))
             {
                 return Err(Error::TransportMismatch);
@@ -1128,7 +1124,7 @@ impl Endpoint {
             self.live()?;
             if self.probe
                 || !cfg!(feature = "native-resources")
-                || crate::qualification::namespace().ok().flatten().is_none()
+                || !crate::qualification::native_enabled()
             {
                 return Err(Error::TransportMismatch);
             }

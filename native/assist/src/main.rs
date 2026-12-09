@@ -76,7 +76,11 @@ fn run() -> Result<(), &'static str> {
             "issuerFingerprint":palisade_assist_guardian::qualification::issuer_pin()?,
             "nativeInput":false,"localYield":false,
             "compiledNativeInput":cfg!(feature="native-input"),
-            "compiledNativeResources":cfg!(feature="native-resources")});
+            "compiledNativeResources":cfg!(feature="native-resources"),
+            "compiledSharedControl":cfg!(feature="native-shared-control"),
+            "productionAssist":palisade_assist_guardian::qualification::production_assist(),
+            "releaseIssuer":palisade_assist_guardian::qualification::production_assist()
+                .then_some(palisade_assist_guardian::qualification::RELEASE_ISSUER_FINGERPRINT)});
         if cfg!(feature = "native-clipboard-extended") {
             value["compiledClipboardExtended"] = true.into();
         }

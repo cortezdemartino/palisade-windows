@@ -3,14 +3,16 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm');
 const fs = require('node:fs'), path = require('node:path');
 const { createHash } = require('node:crypto');
-const { qualificationFeatures, verifyBuildPolicy } = require('../scripts/build-assist.cjs');
+const { qualificationFeatures, verifyBuildPolicy, PRODUCTION_FEATURES, RELEASE_ISSUER_FINGERPRINT } = require('../scripts/build-assist.cjs');
 const { selectedFeatures } = require('../scripts/build-assist-qualification.cjs');
 const fixture = { origin: 'https://fixture.example:8443', issuerFingerprint: 'a'.repeat(64), namespace: 'acceptance-fixture' };
 const normal = value => JSON.parse(JSON.stringify(value));
 const policy = (profile = null, features = []) => ({ protocol: 'palisade.assist.build', version: 1,
   origin: profile?.origin || 'https://palisade.onyxops.org', namespace: profile?.namespace || null,
   issuerFingerprint: profile?.issuerFingerprint || null, nativeInput: false, localYield: false,
-  compiledNativeInput: features.includes('native-input'), compiledNativeResources: features.includes('native-resources') });
+  compiledNativeInput: !profile || features.includes('native-input'), compiledNativeResources: features.includes('native-resources'),
+  compiledSharedControl: !profile || features.includes('native-shared-control'), productionAssist: !profile,
+  releaseIssuer: profile ? null : RELEASE_ISSUER_FINGERPRINT });
 
 test('qualification features require explicit closed CLI selections and preserve capture-only default', () => {
   assert.deepEqual(selectedFeatures(), []);
@@ -27,7 +29,8 @@ test('qualification features require explicit closed CLI selections and preserve
 test('compiled Cargo flags are independently checked rather than inferred from non-authorizing nativeInput status', () => {
   assert.deepEqual(verifyBuildPolicy(policy(), null), policy());
   assert.deepEqual(verifyBuildPolicy(policy(fixture, ['native-input', 'native-resources']), fixture, ['native-input', 'native-resources']), policy(fixture, ['native-input', 'native-resources']));
-  for (const patch of [{ compiledNativeInput: true }, { compiledNativeResources: true }, { compiledNativeResources: undefined },
+  for (const patch of [{ compiledNativeInput: false }, { compiledNativeResources: true }, { compiledNativeResources: undefined },
+    { compiledSharedControl: false }, { productionAssist: false }, { releaseIssuer: null }, { releaseIssuer: 'b'.repeat(64) },
     { localYield: true }, { nativeInput: true }, { issuerFingerprint: 'b'.repeat(64) }, { version: 2 }, { allowed: true }])
     assert.throws(() => verifyBuildPolicy({ ...policy(), ...patch }, null));
   assert.throws(() => verifyBuildPolicy(policy(fixture), null));
@@ -37,6 +40,11 @@ test('compiled Cargo flags are independently checked rather than inferred from n
   const extended = { ...policy(fixture, ['native-resources']), compiledClipboardExtended: true };
   assert.deepEqual(verifyBuildPolicy(extended, fixture, ['native-resources', 'native-clipboard-extended']), extended);
   assert.throws(() => verifyBuildPolicy(extended, fixture, ['native-resources']));
+  const shared = policy(fixture, ['native-input', 'native-shared-control']);
+  assert.deepEqual(verifyBuildPolicy(shared, fixture, ['native-input', 'native-shared-control']), shared);
+  assert.throws(() => verifyBuildPolicy({ ...shared, productionAssist: true }, fixture, ['native-input', 'native-shared-control']));
+  assert.throws(() => verifyBuildPolicy({ ...shared, releaseIssuer: RELEASE_ISSUER_FINGERPRINT }, fixture, ['native-input', 'native-shared-control']));
+  assert.throws(() => qualificationFeatures('native-shared-control'));
 });
 
 function buildHarness({ profile = null, env = {}, actualPolicy } = {}) {
@@ -63,7 +71,8 @@ test('standalone helper build ignores ambient qualification features and strips 
   const h = buildHarness({ env: { PALISADE_ASSIST_QUALIFICATION_FEATURES: 'native-input,native-resources',
     PALISADE_ASSIST_BUILD_ORIGIN: 'https://other.example', PALISADE_ASSIST_BUILD_ISSUER: 'b'.repeat(64), PALISADE_ASSIST_BUILD_NAMESPACE: 'wrong' } });
   await h.build();
-  assert.deepEqual(normal(h.calls[0].args), ['build', '--release', '--locked', '--manifest-path', 'native/assist/Cargo.toml']);
+  assert.deepEqual(normal(h.calls[0].args), ['build', '--release', '--locked', '--manifest-path', 'native/assist/Cargo.toml',
+    '--features', PRODUCTION_FEATURES.join(',')]);
   for (const name of ['PALISADE_ASSIST_QUALIFICATION_FEATURES', 'PALISADE_ASSIST_BUILD_ORIGIN', 'PALISADE_ASSIST_BUILD_ISSUER', 'PALISADE_ASSIST_BUILD_NAMESPACE'])
     assert.equal(Object.hasOwn(h.calls[0].options.env, name), false);
   assert.equal(h.calls[0].options.shell, false); assert.equal(h.calls[0].options.windowsHide, true);
@@ -92,7 +101,8 @@ test('only validated isolated build options select sensitive Cargo features and 
 });
 
 test('ambient or substituted compiled sensitive flags cannot pass ordinary helper packaging', async () => {
-  for (const actualPolicy of [policy(null, ['native-input']), policy(null, ['native-resources']), { ...policy(), localYield: true }]) {
+  for (const actualPolicy of [{ ...policy(), compiledNativeInput: false }, { ...policy(), compiledNativeResources: true },
+    { ...policy(), productionAssist: false }, { ...policy(), releaseIssuer: null }, { ...policy(), localYield: true }]) {
     const h = buildHarness({ actualPolicy }); await assert.rejects(h.build(), /compiled policy mismatch/);
     assert.equal(h.writes.length, 0); assert.equal(h.notices(), 0); assert.equal(h.verified(), 0);
   }

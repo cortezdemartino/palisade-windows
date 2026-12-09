@@ -15,6 +15,9 @@ native-clipboard-extended = ["native-resources"]
 native-file-transfer = ["native-resources"]
 # TeamViewer-style shared control (docs/ASSIST-SHARED-CONTROL.md). Off by default.
 native-shared-control = ["native-input"]
+# Production Assist: native endpoint, capture and input against palisade.onyxops.org with the
+# release-pinned issuer. Selected only by the production packaging build.
+production-assist = []
 
 [dependencies]
 base64 = "=0.22.1"

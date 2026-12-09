@@ -13,7 +13,7 @@ const { installSessionPolicy } = require('./session-policy.cjs');
 const { installAssistBridge } = require('./assist/bridge.cjs');
 const { createCaptureController } = require('./assist/capture.cjs');
 const { chooseSource } = require('./assist/source-picker.cjs');
-const { captureEnabled, nativeEndpointEnabled, qualification } = require('./assist/build-policy.cjs');
+const { captureEnabled, nativeEndpointEnabled, nativeCapture, qualification } = require('./assist/build-policy.cjs');
 const { installNativeBridge } = require('./assist/native-bridge.cjs');
 const { createNativeRuntime } = require('./assist/native-runtime.cjs');
 const { packagedGuardianPaths } = require('./assist/guardian.cjs');
@@ -198,7 +198,7 @@ if (!app.requestSingleInstanceLock()) {
 function createMainWindow(profile, startupVerified) {
   const icon = nativeImage.createFromPath(ICON);
   const desktop = createDesktopWindow({ partition: PARTITION, icon, nativeAssist: nativeEndpointEnabled && app.isPackaged && startupVerified,
-    nativeCapture: Boolean(qualification),
+    nativeCapture,
     onSettings: () => ({ keepRunningInTray, launchOnLogin: app.getLoginItemSettings().openAtLogin,
       loginAvailable: app.isPackaged && !qualification, version: app.getVersion(), updateStatus, notificationStatus, nativeAssistStatus,
       architecture: process.arch, electronVersion: process.versions.electron,
@@ -295,7 +295,7 @@ function createMainWindow(profile, startupVerified) {
   if (nativeEndpointEnabled && app.isPackaged && startupVerified) {
     if (!nativeAssistRuntime) nativeAssistRuntime = createNativeRuntime({ lifecycle: assistLifecycle,
       ...packagedGuardianPaths(process.resourcesPath),
-      captureOptions: qualification ? { getContents: () => contents, getWindow: () => window, screen,
+      captureOptions: nativeCapture ? { getContents: () => contents, getWindow: () => window, screen,
         enumerate: options => desktopCapturer.getSources(options), choose: chooseSource } : null,
       onStatus: status => {
         nativeAssistStatus = status; refreshDeviceSettings?.(); updateTrayMenu();

@@ -5,6 +5,28 @@ pub const ORIGIN: &str = match option_env!("PALISADE_ASSIST_BUILD_ORIGIN") {
 };
 const PIN: Option<&str> = option_env!("PALISADE_ASSIST_BUILD_ISSUER");
 const NAMESPACE: Option<&str> = option_env!("PALISADE_ASSIST_BUILD_NAMESPACE");
+const PRODUCTION_ORIGIN: &str = "https://palisade.onyxops.org";
+/// Production Assist issuer (project-palisade #47), pinned through the signed release.
+/// SHA-256 of the raw Ed25519 public key served at /api/v1/assist/issuer.
+pub const RELEASE_ISSUER_FINGERPRINT: &str =
+    "643a508cea7f1469218636fba09ee160ac1ab5f66710729f4d73823ddaf83e9e";
+/// A production build with Assist: the production origin, no qualification pin or
+/// namespace, and the `production-assist` feature selected by production packaging.
+pub fn production_assist() -> bool {
+    cfg!(feature = "production-assist")
+        && ORIGIN == PRODUCTION_ORIGIN
+        && PIN.is_none()
+        && NAMESPACE.is_none()
+}
+/// Native endpoint, capture and (with the Cargo features) input may run: either an
+/// isolated qualification build or a production Assist build.
+pub fn native_enabled() -> bool {
+    match namespace() {
+        Ok(Some(_)) => true,
+        Ok(None) => production_assist(),
+        Err(_) => false,
+    }
+}
 pub fn target() -> Result<(&'static str, u16), &'static str> {
     validate(ORIGIN, PIN, NAMESPACE)
 }
@@ -89,6 +111,8 @@ mod tests {
             assert!(validate(origin, Some(&pin), Some("acceptance-v1")).is_err());
         }
         assert!(validate("https://fixture.example", None, Some("acceptance-v1")).is_err());
+        assert!(validate(PRODUCTION_ORIGIN, Some(&pin), None).is_err());
+        assert!(validate(PRODUCTION_ORIGIN, None, Some("acceptance-v1")).is_err());
         assert!(validate("https://fixture.example", Some(&pin), Some("../Assist")).is_err());
         assert!(
             validate(
@@ -98,5 +122,19 @@ mod tests {
             )
             .is_err()
         );
+    }
+    #[test]
+    fn release_issuer_is_a_lowercase_sha256() {
+        assert_eq!(RELEASE_ISSUER_FINGERPRINT.len(), 64);
+        assert!(
+            RELEASE_ISSUER_FINGERPRINT
+                .bytes()
+                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        );
+    }
+    #[test]
+    fn production_assist_follows_the_feature_on_the_production_origin() {
+        assert_eq!(production_assist(), cfg!(feature = "production-assist"));
+        assert_eq!(native_enabled(), cfg!(feature = "production-assist"));
     }
 }
